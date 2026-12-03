@@ -24,6 +24,7 @@ import { SmartMoneyView } from "@/components/terminal/SmartMoneyView";
 import { ValuationQualityTab } from "@/components/terminal/ValuationQualityTab";
 import { WatchlistView } from "@/components/terminal/WatchlistView";
 import { TradingViewAdvancedChart } from "@/components/tradingview/TradingViewAdvancedChart";
+import type { TerminalContextSnapshot } from "@/lib/ai/analyst";
 import {
   DEFAULT_SETTINGS,
   localDb,
@@ -34,11 +35,14 @@ import {
 } from "@/lib/db";
 import { resolveInstrument } from "@/lib/markets";
 import { getLocalCotSeries } from "@/lib/quant/cot";
+import { computeFundamentalsDetail } from "@/lib/quant/fundamentals";
 import { computeMoodAndDrawdown } from "@/lib/quant/moodDrawdown";
+import { getAssetNews } from "@/lib/quant/news";
+import { computeLocalPattern } from "@/lib/quant/pattern";
 import { computeLocalSeasonality } from "@/lib/quant/seasonality";
 import { getTradesForSymbol } from "@/lib/quant/smartMoney";
 import { computeLocalValuation } from "@/lib/quant/valuation";
-import { formatSignedPct } from "@/lib/utils";
+import { formatCompactUsd, formatSignedPct } from "@/lib/utils";
 
 type WorkspaceTab = "chart" | "valuation" | "seasonality" | "mood" | "smart-money";
 
@@ -56,9 +60,10 @@ export default function ForecasterPortableApp() {
   const [aiOpen, setAiOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const [hasNote, setHasNote] = useState(false);
+  const [showInsiderOverlay, setShowInsiderOverlay] = useState(false);
 
   const [valOverride, setValOverride] = useState<ValuationOverride>({
-    enabledModels: ["dcf", "eva", "peter_lynch"],
+    enabledModels: ["dcf", "eva", "peter_lynch", "ev_sales"],
   });
 
   // Load persisted SQLite state immediately on boot
@@ -91,7 +96,9 @@ export default function ForecasterPortableApp() {
     ]).then(([noteText, savedOverride]) => {
       if (cancelled) return;
       setHasNote(noteText.trim().length > 0);
-      setValOverride(savedOverride ?? { enabledModels: ["dcf", "eva", "peter_lynch"] });
+      setValOverride(
+        savedOverride ?? { enabledModels: ["dcf", "eva", "peter_lynch", "ev_sales"] }
+      );
     });
     return () => {
       cancelled = true;
@@ -158,15 +165,22 @@ export default function ForecasterPortableApp() {
   );
 
   const handleResetValuationOverride = useCallback(async () => {
-    const clean: ValuationOverride = { enabledModels: ["dcf", "eva", "peter_lynch"] };
+    const clean: ValuationOverride = {
+      enabledModels: ["dcf", "eva", "peter_lynch", "ev_sales"],
+    };
     setValOverride(clean);
     await localDb.saveValuationOverride(activeSymbol, clean);
   }, [activeSymbol]);
 
-  // Live 4-Pill At-a-Glance Quant Summaries for active symbol
+  // Live 4-Pill At-a-Glance & Terminal-Wide Quant Summaries for active symbol
   const valuation = useMemo(
     () => computeLocalValuation(activeSymbol, valOverride),
     [activeSymbol, valOverride]
+  );
+
+  const fundamentals = useMemo(
+    () => (activeInstrument.isEquity ? computeFundamentalsDetail(activeSymbol) : null),
+    [activeSymbol, activeInstrument.isEquity]
   );
 
   const seasonal30d = useMemo(
@@ -174,13 +188,25 @@ export default function ForecasterPortableApp() {
     [activeSymbol]
   );
 
+  const patternSummary = useMemo(
+    () => computeLocalPattern(activeSymbol, 30, 30),
+    [activeSymbol]
+  );
+
   const moodSummary = useMemo(() => computeMoodAndDrawdown(activeSymbol), [activeSymbol]);
 
+  const activeTrades = useMemo(() => getTradesForSymbol(activeSymbol), [activeSymbol]);
+
+  const cotSummary = useMemo(
+    () => getLocalCotSeries(activeInstrument.cotCode || "ES1!"),
+    [activeInstrument.cotCode]
+  );
+
+  const assetNews = useMemo(() => getAssetNews(activeSymbol), [activeSymbol]);
+
   const smartMoneyPill = useMemo(() => {
-    const trades = getTradesForSymbol(activeSymbol);
-    const buys = trades.filter((t) => t.transactionType === "BUY");
-    const sells = trades.filter((t) => t.transactionType === "SELL");
-    const cot = getLocalCotSeries(activeInstrument.cotCode || "ES1!");
+    const buys = activeTrades.filter((t) => t.transactionType === "BUY");
+    const sells = activeTrades.filter((t) => t.transactionType === "SELL");
     if (buys.some((t) => t.isCluster)) {
       return { label: "Bullish Insider Cluster", tone: "emerald" as const };
     }
@@ -190,14 +216,86 @@ export default function ForecasterPortableApp() {
     if (sells.length > buys.length) {
       return { label: "Heavy Insider Selling", tone: "rose" as const };
     }
-    if (cot.signal === "Bullish Extreme") {
+    if (cotSummary.signal === "Bullish Extreme") {
       return { label: "COT Bullish Extreme", tone: "emerald" as const };
     }
-    if (cot.signal === "Bearish Extreme") {
+    if (cotSummary.signal === "Bearish Extreme") {
       return { label: "COT Speculator Crowding", tone: "rose" as const };
     }
     return { label: "Neutral COT", tone: "neutral" as const };
-  }, [activeSymbol, activeInstrument.cotCode]);
+  }, [activeTrades, cotSummary.signal]);
+
+  const terminalContext = useMemo<TerminalContextSnapshot>(() => {
+    const dcf = valuation.models.find((m) => m.id === "dcf")?.fairValue;
+    const eva = valuation.models.find((m) => m.id === "eva")?.fairValue;
+    const lynch = valuation.models.find((m) => m.id === "peter_lynch")?.fairValue;
+    const evSales = valuation.models.find((m) => m.id === "ev_sales")?.fairValue;
+    const buys = activeTrades.filter((t) => t.transactionType === "BUY");
+    const sells = activeTrades.filter((t) => t.transactionType === "SELL");
+
+    return {
+      symbol: activeInstrument.symbol,
+      name: activeInstrument.name,
+      category: activeInstrument.category,
+      price: valuation.currentPrice,
+      valuation: valuation.isEquity
+        ? {
+            compositeFairValue: valuation.compositeFairValue,
+            mispricingPct: valuation.mispricingPct,
+            verdict: valuation.verdict,
+            dcfFv: dcf,
+            evaFv: eva,
+            lynchFv: lynch,
+            evSalesFv: evSales,
+            currentEvSales: valuation.evSalesBand?.currentEvSales,
+            piotroskiScore: valuation.piotroski?.score,
+            altmanZ: valuation.altman?.zScore,
+            ruleOf40: fundamentals?.latestRuleOf40,
+            shareholdersYieldPct: fundamentals?.valueGeneration.shareholdersYieldPct,
+          }
+        : undefined,
+      seasonality: {
+        winRate30dPct: seasonal30d.win_rate_pct,
+        avgReturn30dPct: seasonal30d.avg_return_pct,
+        windowLabel: `${seasonal30d.start_label} → ${seasonal30d.end_label}`,
+      },
+      pattern: {
+        direction: patternSummary.direction,
+        bullishProbPct: patternSummary.bullishProbabilityPct,
+        robustnessStars: patternSummary.robustnessStars,
+        closestMatchLabel: patternSummary.closestMatch.dateRangeLabel,
+        avgForwardReturnPct: patternSummary.avgForwardReturnPct,
+      },
+      mood: {
+        mmmScore: moodSummary.currentMmm,
+        zone: moodSummary.zone,
+        activeDivergence: moodSummary.activeDivergence,
+        currentDrawdownPct: moodSummary.drawdown.currentDrawdownPct,
+        maxDrawdownPct: moodSummary.drawdown.maxDrawdownPct,
+      },
+      smartMoney: {
+        cotCode: cotSummary.code,
+        cotSignal: cotSummary.signal,
+        insiderBuysCount: buys.length,
+        insiderSellsCount: sells.length,
+        hasClusterBuy: buys.some((t) => t.isCluster),
+      },
+      recentNews: assetNews.slice(0, 3).map((item) => ({
+        headline: item.headline,
+        impact: item.impact,
+      })),
+    };
+  }, [
+    activeInstrument,
+    valuation,
+    fundamentals,
+    seasonal30d,
+    patternSummary,
+    moodSummary,
+    cotSummary,
+    activeTrades,
+    assetNews,
+  ]);
 
   const isStarred = watchlist.some((w) => w.symbol === activeSymbol);
 
@@ -460,57 +558,130 @@ export default function ForecasterPortableApp() {
                   {smartMoneyPill.label}
                 </span>
               </button>
+
+              {activeInstrument.isEquity && workspaceTab === "chart" && (
+                <button
+                  type="button"
+                  onClick={() => setShowInsiderOverlay((v) => !v)}
+                  data-testid="toggle-insider-overlay"
+                  className={`ml-auto inline-flex items-center gap-1.5 rounded-full border px-3 py-1 transition cursor-pointer ${
+                    showInsiderOverlay
+                      ? "bg-[#3B82F6]/15 border-[#3B82F6]/50 text-[#3B82F6]"
+                      : "bg-[#12161F] hover:bg-[#171C28] border-white/[0.08] text-slate-300"
+                  }`}
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                  <span>Insider Markers</span>
+                  <span className="font-mono-num text-[11px] text-slate-400">
+                    ({activeTrades.length})
+                  </span>
+                </button>
+              )}
             </div>
 
             {/* Active Workspace Tab */}
             {workspaceTab === "chart" ? (
-              <main data-testid="chart-workspace" className="flex-1 min-h-0 p-2 bg-[#0B0E14]">
-                {settings.layoutMode === 1 ? (
-                  <div className="w-full h-full rounded-xl overflow-hidden border border-white/[0.08]">
-                    <TradingViewAdvancedChart symbol={visibleSlots[0]} />
-                  </div>
-                ) : (
+              <main
+                data-testid="chart-workspace"
+                className="flex-1 min-h-0 p-2 bg-[#0B0E14] flex flex-col gap-2"
+              >
+                {showInsiderOverlay && activeInstrument.isEquity && (
                   <div
-                    className={`w-full h-full grid gap-2 ${
-                      settings.layoutMode === 2
-                        ? "grid-cols-1 lg:grid-cols-2"
-                        : "grid-cols-1 md:grid-cols-2 grid-rows-2"
-                    }`}
+                    data-testid="workspace-insider-overlay-strip"
+                    className="shrink-0 rounded-xl bg-[#12161F] border border-white/[0.08] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
                   >
-                    {visibleSlots.map((slotSymbol, idx) => {
-                      const isFocused = focusedSlot === idx;
-                      return (
-                        <div
-                          key={`${idx}-${slotSymbol}`}
-                          onClick={() => {
-                            setFocusedSlot(idx);
-                            if (slotSymbol !== activeSymbol) {
-                              localDb
-                                .saveSettings({ activeSymbol: slotSymbol })
-                                .then(setSettings);
-                            }
-                          }}
-                          data-testid={`chart-slot-${idx}`}
-                          className={`rounded-xl overflow-hidden flex flex-col border transition ${
-                            isFocused ? "border-[#3B82F6]/60" : "border-white/[0.08]"
-                          }`}
-                        >
-                          <div className="h-8 px-3 bg-[#12161F] border-b border-white/[0.08] flex items-center justify-between text-xs cursor-pointer">
-                            <span className="font-mono-num font-semibold text-white">
-                              {slotSymbol}
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-white">
+                        Insider Buy/Sell Markers ({activeInstrument.ticker})
+                      </span>
+                      <span className="text-slate-400">
+                        Open-market SEC Form 4 &amp; Congress disclosures
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeTrades.length === 0 ? (
+                        <span className="text-slate-400">
+                          No recent open-market insider disclosures for {activeInstrument.ticker}.
+                        </span>
+                      ) : (
+                        activeTrades.slice(0, 5).map((trade) => {
+                          const isBuy = trade.transactionType === "BUY";
+                          return (
+                            <span
+                              key={trade.id}
+                              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono-num ${
+                                isBuy
+                                  ? "bg-[#10B981]/10 border-[#10B981]/30 text-[#10B981]"
+                                  : "bg-[#F43F5E]/10 border-[#F43F5E]/30 text-[#F43F5E]"
+                              }`}
+                            >
+                              <span className="font-semibold">{isBuy ? "▲ BUY" : "▼ SELL"}</span>
+                              <span className="text-slate-200 font-sans">{trade.personName}</span>
+                              <span>{formatCompactUsd(trade.valueUsd)}</span>
+                              <span className="text-slate-400">({trade.tradeDate})</span>
                             </span>
-                            <span className="text-[10px] text-slate-400">
-                              {isFocused ? "Active" : `Pane ${idx + 1}`}
-                            </span>
-                          </div>
-                          <div className="flex-1 min-h-0">
-                            <TradingViewAdvancedChart symbol={slotSymbol} compact />
-                          </div>
-                        </div>
-                      );
-                    })}
+                          );
+                        })
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setWorkspaceTab("smart-money")}
+                        className="rounded-md bg-white/[0.06] hover:bg-white/10 px-2.5 py-1 text-slate-200 transition cursor-pointer"
+                      >
+                        Full Timeline →
+                      </button>
+                    </div>
                   </div>
                 )}
+
+                <div className="flex-1 min-h-0">
+                  {settings.layoutMode === 1 ? (
+                    <div className="w-full h-full rounded-xl overflow-hidden border border-white/[0.08]">
+                      <TradingViewAdvancedChart symbol={visibleSlots[0]} />
+                    </div>
+                  ) : (
+                    <div
+                      className={`w-full h-full grid gap-2 ${
+                        settings.layoutMode === 2
+                          ? "grid-cols-1 lg:grid-cols-2"
+                          : "grid-cols-1 md:grid-cols-2 grid-rows-2"
+                      }`}
+                    >
+                      {visibleSlots.map((slotSymbol, idx) => {
+                        const isFocused = focusedSlot === idx;
+                        return (
+                          <div
+                            key={`${idx}-${slotSymbol}`}
+                            onClick={() => {
+                              setFocusedSlot(idx);
+                              if (slotSymbol !== activeSymbol) {
+                                localDb
+                                  .saveSettings({ activeSymbol: slotSymbol })
+                                  .then(setSettings);
+                              }
+                            }}
+                            data-testid={`chart-slot-${idx}`}
+                            className={`rounded-xl overflow-hidden flex flex-col border transition ${
+                              isFocused ? "border-[#3B82F6]/60" : "border-white/[0.08]"
+                            }`}
+                          >
+                            <div className="h-8 px-3 bg-[#12161F] border-b border-white/[0.08] flex items-center justify-between text-xs cursor-pointer">
+                              <span className="font-mono-num font-semibold text-white">
+                                {slotSymbol}
+                              </span>
+                              <span className="text-[10px] text-slate-400">
+                                {isFocused ? "Active" : `Pane ${idx + 1}`}
+                              </span>
+                            </div>
+                            <div className="flex-1 min-h-0">
+                              <TradingViewAdvancedChart symbol={slotSymbol} compact />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </main>
             ) : (
               <main className="flex-1 overflow-y-auto terminal-scroll p-6">
@@ -631,6 +802,7 @@ export default function ForecasterPortableApp() {
         symbol={activeSymbol}
         open={aiOpen}
         settings={settings}
+        terminalContext={terminalContext}
         onOpenSettings={() => {
           setAiOpen(false);
           setActiveView("settings");

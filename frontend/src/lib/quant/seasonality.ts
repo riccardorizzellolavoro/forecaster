@@ -20,7 +20,29 @@ export interface SeasonalPoint {
   curve_10y: number;
   curve_20y: number;
   curve_30y: number;
+  daily_avg: number;
   current_year: number | null;
+}
+
+export interface MonthlyMatrixSummary {
+  month: number; // 1..12
+  label: string;
+  winRatePct: number;
+  avgReturnPct: number;
+  medianReturnPct: number;
+  sampleYears: number;
+}
+
+export interface MonthlyMatrixYearRow {
+  year: number;
+  months: Array<number | null>; // 12 slots Jan..Dec
+  annualReturnPct: number;
+}
+
+export interface SeasonalityMonthlyMatrix {
+  horizonYears: number;
+  months: MonthlyMatrixSummary[];
+  rows: MonthlyMatrixYearRow[];
 }
 
 export interface SeasonalYearBreakdown {
@@ -53,6 +75,7 @@ export interface SeasonalityResult {
   available_years: number;
   curves: SeasonalPoint[];
   selected_window: SeasonalWindowStats;
+  monthly_matrix: SeasonalityMonthlyMatrix;
 }
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -231,6 +254,96 @@ function computeDetrendedCurve(byYear: Map<number, DailyClosePoint[]>, years: nu
   return curve;
 }
 
+function computeDailyAverageCurve(
+  byYear: Map<number, DailyClosePoint[]>,
+  years: number[],
+  horizon: number
+): number[] {
+  const validYears = years.filter((y) => (byYear.get(y)?.length ?? 0) >= 140).slice(-horizon);
+  if (validYears.length === 0) return new Array(365).fill(0);
+
+  const avgDailyLogRet = new Float64Array(365);
+  for (const yr of validYears) {
+    const pts = byYear.get(yr)!;
+    const daily = new Float64Array(365);
+    const seen = new Uint8Array(365);
+    for (const p of pts) {
+      const idx = Math.max(0, Math.min(364, p.doy - 1));
+      daily[idx] = p.close;
+      seen[idx] = 1;
+    }
+    let last = pts[0].close;
+    for (let i = 0; i < 365; i++) {
+      if (seen[i]) last = daily[i];
+      else daily[i] = last;
+    }
+    for (let i = 1; i < 365; i++) {
+      avgDailyLogRet[i] += Math.log(daily[i] / Math.max(daily[i - 1], 1e-9)) / validYears.length;
+    }
+  }
+
+  const curve: number[] = [];
+  let cum = 0;
+  for (let i = 0; i < 365; i++) {
+    cum += avgDailyLogRet[i];
+    curve.push(Number(((Math.exp(cum) - 1) * 100).toFixed(2)));
+  }
+  return curve;
+}
+
+export function computeMonthlySeasonalityMatrix(
+  byYear: Map<number, DailyClosePoint[]>,
+  years: number[],
+  horizonYears: number
+): SeasonalityMonthlyMatrix {
+  const selectedYears = years.slice(-horizonYears).reverse();
+  const monthBuckets: number[][] = Array.from({ length: 12 }, () => []);
+  const rows: MonthlyMatrixYearRow[] = [];
+
+  for (const yr of selectedYears) {
+    const pts = byYear.get(yr) ?? [];
+    if (pts.length < 15) continue;
+    const monthRets: Array<number | null> = new Array(12).fill(null);
+
+    for (let m = 1; m <= 12; m++) {
+      const mPts = pts.filter((p) => p.month === m);
+      if (mPts.length < 2) continue;
+      const ret = Number((((mPts[mPts.length - 1].close / mPts[0].close) - 1) * 100).toFixed(2));
+      monthRets[m - 1] = ret;
+      monthBuckets[m - 1].push(ret);
+    }
+
+    const annualReturnPct = Number(
+      (((pts[pts.length - 1].close / pts[0].close) - 1) * 100).toFixed(2)
+    );
+    rows.push({ year: yr, months: monthRets, annualReturnPct });
+  }
+
+  const months: MonthlyMatrixSummary[] = MONTH_NAMES.map((label, idx) => {
+    const vals = monthBuckets[idx];
+    const n = vals.length;
+    const sorted = [...vals].sort((a, b) => a - b);
+    const wins = vals.filter((v) => v > 0).length;
+    const avg = n > 0 ? vals.reduce((s, v) => s + v, 0) / n : 0;
+    const med =
+      n === 0
+        ? 0
+        : n % 2 === 1
+        ? sorted[Math.floor(n / 2)]
+        : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+    return {
+      month: idx + 1,
+      label,
+      winRatePct: n > 0 ? Number(((wins / n) * 100).toFixed(1)) : 0,
+      avgReturnPct: Number(avg.toFixed(2)),
+      medianReturnPct: Number(med.toFixed(2)),
+      sampleYears: n,
+    };
+  });
+
+  return { horizonYears, months, rows };
+}
+
 export function computeLocalSeasonality(
   symbol: string,
   startDoy = 319,
@@ -250,6 +363,8 @@ export function computeLocalSeasonality(
   const c10 = computeDetrendedCurve(byYear, years, 10);
   const c20 = computeDetrendedCurve(byYear, years, 20);
   const c30 = computeDetrendedCurve(byYear, years, 30);
+  const dailyAvg = computeDailyAverageCurve(byYear, years, horizonYears);
+  const monthlyMatrix = computeMonthlySeasonalityMatrix(byYear, years, horizonYears);
 
   // Build Current Year (latest year) normalized YTD trajectory (%) for live overlay comparison
   const latestYear = years[years.length - 1];
@@ -281,6 +396,7 @@ export function computeLocalSeasonality(
       curve_10y: c10[d - 1],
       curve_20y: c20[d - 1],
       curve_30y: c30[d - 1],
+      daily_avg: dailyAvg[d - 1],
       current_year: currentYearMap.has(d) ? currentYearMap.get(d)! : null,
     });
   }
@@ -337,6 +453,7 @@ export function computeLocalSeasonality(
     source: customSeries ? "Imported Local CSV" : "Local 30Y Quant Engine",
     available_years: years.length,
     curves,
+    monthly_matrix: monthlyMatrix,
     selected_window: {
       start_label: doyToLabel(sDoy).label,
       end_label: doyToLabel(eDoy).label,

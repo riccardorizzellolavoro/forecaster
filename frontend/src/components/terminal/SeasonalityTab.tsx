@@ -5,6 +5,7 @@ import type { EChartsOption } from "echarts";
 import { Camera, ChevronDown, ChevronRight, Star, Upload } from "lucide-react";
 import { EChartWrapper } from "@/components/charts/EChartWrapper";
 import { SeasonalityChart } from "@/components/charts/SeasonalityChart";
+import { PresetToolbar } from "@/components/terminal/PresetToolbar";
 import { exportEChartContainerAsPng } from "@/lib/exportChart";
 import type { MarketInstrument } from "@/lib/markets";
 import { computeLocalPattern } from "@/lib/quant/pattern";
@@ -23,8 +24,18 @@ const SEASONAL_PRESETS = [
   { label: "Oct 01 – Dec 31", start: 274, end: 365 },
 ];
 
+function heatCellClass(val: number | null): string {
+  if (val === null) return "bg-white/[0.02] text-slate-600";
+  if (val >= 6) return "bg-[#10B981]/35 text-emerald-100 font-semibold";
+  if (val >= 2) return "bg-[#10B981]/20 text-[#10B981]";
+  if (val > 0) return "bg-[#10B981]/10 text-emerald-300";
+  if (val <= -6) return "bg-[#F43F5E]/35 text-rose-100 font-semibold";
+  if (val <= -2) return "bg-[#F43F5E]/20 text-[#F43F5E]";
+  return "bg-[#F43F5E]/10 text-rose-300";
+}
+
 export function SeasonalityTab({ instrument }: { instrument: MarketInstrument }) {
-  const [mode, setMode] = useState<"seasonality" | "pattern">("seasonality");
+  const [mode, setMode] = useState<"seasonality" | "matrix" | "pattern">("seasonality");
 
   // Seasonality state
   const [startDoy, setStartDoy] = useState(319);
@@ -34,6 +45,7 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
     y10: true,
     y20: true,
     y30: true,
+    dailyAvg: true,
     currentYear: true,
   });
   const [customSeries, setCustomSeries] = useState<DailyClosePoint[] | null>(null);
@@ -42,6 +54,8 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
 
   // Pattern & Time Machine state
   const [patternWindow, setPatternWindow] = useState<20 | 30 | 60>(30);
+  const seasChartBoxRef = useRef<HTMLDivElement | null>(null);
+  const matrixChartBoxRef = useRef<HTMLDivElement | null>(null);
   const patternChartBoxRef = useRef<HTMLDivElement | null>(null);
 
   const seasonality = useMemo(
@@ -53,6 +67,48 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
     () => computeLocalPattern(instrument.symbol, patternWindow, 30, customSeries),
     [instrument.symbol, patternWindow, customSeries]
   );
+
+  // Monthly Matrix Avg Return Bar Chart
+  const monthlyBarOption: EChartsOption = useMemo(() => {
+    const ms = seasonality.monthly_matrix.months;
+    return {
+      animation: false,
+      backgroundColor: "transparent",
+      tooltip: {
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        backgroundColor: "#0B0E14",
+        borderColor: "rgba(255,255,255,0.12)",
+        textStyle: { color: "#E2E8F0", fontSize: 12 },
+      },
+      grid: { left: 46, right: 16, top: 20, bottom: 26 },
+      xAxis: {
+        type: "category",
+        data: ms.map((m) => m.label),
+        axisLine: { lineStyle: { color: "rgba(255,255,255,0.1)" } },
+        axisLabel: { color: "#94A3B8", fontSize: 11 },
+      },
+      yAxis: {
+        type: "value",
+        axisLabel: { color: "#94A3B8", fontSize: 11, formatter: "{value}%" },
+        splitLine: { lineStyle: { color: "rgba(255,255,255,0.06)" } },
+      },
+      series: [
+        {
+          name: "Avg Monthly Return (%)",
+          type: "bar",
+          barMaxWidth: 32,
+          data: ms.map((m) => ({
+            value: m.avgReturnPct,
+            itemStyle: {
+              color: m.avgReturnPct >= 0 ? "#10B981" : "#F43F5E",
+              borderRadius: m.avgReturnPct >= 0 ? [3, 3, 0, 0] : [0, 0, 3, 3],
+            },
+          })),
+        },
+      ],
+    };
+  }, [seasonality.monthly_matrix.months]);
 
   const patternOption: EChartsOption = useMemo(() => {
     return {
@@ -139,12 +195,13 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
   };
 
   const win = seasonality.selected_window;
+  const matrix = seasonality.monthly_matrix;
 
   return (
     <div className="space-y-6">
-      {/* Mode Toggle: Seasonality vs Pattern & Time Machine */}
+      {/* Mode Toggle + CSV Import */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="inline-flex items-center rounded-lg bg-[#12161F] border border-white/[0.08] p-0.5">
+        <div className="inline-flex flex-wrap items-center rounded-lg bg-[#12161F] border border-white/[0.08] p-0.5">
           <button
             type="button"
             onClick={() => setMode("seasonality")}
@@ -154,6 +211,16 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
             }`}
           >
             30Y Detrended Seasonality
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("matrix")}
+            data-testid="seas-mode-matrix"
+            className={`px-3.5 py-1.5 rounded-md text-xs font-medium cursor-pointer transition ${
+              mode === "matrix" ? "bg-white/10 text-white" : "text-slate-400 hover:text-white"
+            }`}
+          >
+            Monthly Matrix
           </button>
           <button
             type="button"
@@ -180,8 +247,29 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
         </div>
       </div>
 
+      {/* Saved Seasonality Presets Toolbar */}
+      <PresetToolbar
+        tool="seasonality"
+        currentConfig={{
+          startDoy,
+          endDoy,
+          horizon,
+          showDailyAvg: visibleHorizons.dailyAvg,
+        }}
+        onApplyConfig={(cfg) => {
+          if (typeof cfg.startDoy === "number") setStartDoy(cfg.startDoy);
+          if (typeof cfg.endDoy === "number") setEndDoy(cfg.endDoy);
+          if (cfg.horizon === 10 || cfg.horizon === 20 || cfg.horizon === 30) {
+            setHorizon(cfg.horizon);
+          }
+          if (typeof cfg.showDailyAvg === "boolean") {
+            setVisibleHorizons((p) => ({ ...p, dailyAvg: cfg.showDailyAvg as boolean }));
+          }
+        }}
+      />
+
       {/* ================= MODE 1: SEASONALITY ================= */}
-      {mode === "seasonality" ? (
+      {mode === "seasonality" && (
         <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-6">
             <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-6">
@@ -234,7 +322,7 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h2 className="text-sm font-semibold text-white">
-                  Detrended 10Y / 20Y / 30Y Cycles vs 2026 · {instrument.symbol}
+                  Detrended 10Y / 20Y / 30Y Cycles &amp; Daily Average · {instrument.symbol}
                 </h2>
                 <p
                   data-testid="selected-seasonal-window"
@@ -246,12 +334,13 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
-                <div className="flex items-center gap-3 text-xs text-slate-300">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
                   {(
                     [
                       { key: "y10", label: "10Y" },
                       { key: "y20", label: "20Y" },
                       { key: "y30", label: "30Y" },
+                      { key: "dailyAvg", label: "Daily Avg" },
                       { key: "currentYear", label: "2026" },
                     ] as const
                   ).map((k) => (
@@ -259,6 +348,7 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
                       <input
                         type="checkbox"
                         checked={visibleHorizons[k.key]}
+                        data-testid={`seas-toggle-${k.key}`}
                         onChange={() =>
                           setVisibleHorizons((p) => ({ ...p, [k.key]: !p[k.key] }))
                         }
@@ -283,6 +373,21 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
                     </button>
                   ))}
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportEChartContainerAsPng(
+                      seasChartBoxRef.current,
+                      `Forecaster_${instrument.ticker}_Seasonality_${horizon}Y.png`,
+                      `${instrument.symbol} · Seasonality (${horizon}Y)`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] px-3 py-1.5 text-xs text-slate-300 cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  PNG
+                </button>
               </div>
             </div>
 
@@ -306,13 +411,15 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
               ))}
             </div>
 
-            <SeasonalityChart
-              curves={seasonality.curves}
-              startDoy={startDoy}
-              endDoy={endDoy}
-              visibleHorizons={visibleHorizons}
-              onRangeSelect={handleRangeSelect}
-            />
+            <div ref={seasChartBoxRef}>
+              <SeasonalityChart
+                curves={seasonality.curves}
+                startDoy={startDoy}
+                endDoy={endDoy}
+                visibleHorizons={visibleHorizons}
+                onRangeSelect={handleRangeSelect}
+              />
+            </div>
           </div>
 
           <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-6">
@@ -374,10 +481,140 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
             )}
           </div>
         </>
-      ) : (
-        /* ================= MODE 2: PATTERN & TIME MACHINE ================= */
+      )}
+
+      {/* ================= MODE 2: MONTHLY PERFORMANCE MATRIX ================= */}
+      {mode === "matrix" && (
+        <div data-testid="seasonality-monthly-matrix" className="space-y-6">
+          <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-white">
+                  Monthly Performance Summary ({horizon}Y Lookback) · {instrument.symbol}
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Win probability %, average return %, and median return % for all 12 calendar months
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="inline-flex items-center rounded-lg bg-[#0B0E14] border border-white/[0.08] p-0.5">
+                  {([10, 20, 30] as const).map((h) => (
+                    <button
+                      key={h}
+                      type="button"
+                      onClick={() => setHorizon(h)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                        horizon === h ? "bg-white/10 text-white" : "text-slate-400"
+                      }`}
+                    >
+                      {h}Y
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportEChartContainerAsPng(
+                      matrixChartBoxRef.current,
+                      `Forecaster_${instrument.ticker}_MonthlySeasonality_${horizon}Y.png`,
+                      `${instrument.symbol} · Monthly Seasonality (${horizon}Y)`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] px-3 py-1.5 text-xs text-slate-300 cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  Export PNG
+                </button>
+              </div>
+            </div>
+
+            <div ref={matrixChartBoxRef} className="h-[220px] w-full">
+              <EChartWrapper option={monthlyBarOption} />
+            </div>
+
+            {/* 12-Month Summary Row */}
+            <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-12 gap-2 pt-2">
+              {matrix.months.map((m) => (
+                <div
+                  key={m.label}
+                  className="rounded-lg bg-[#0B0E14] border border-white/[0.06] p-2.5 text-center"
+                >
+                  <div className="text-[11px] font-semibold text-slate-300">{m.label}</div>
+                  <div
+                    className={`mt-1 font-mono-num text-xs font-semibold ${
+                      m.avgReturnPct >= 0 ? "text-[#10B981]" : "text-[#F43F5E]"
+                    }`}
+                  >
+                    {formatSignedPct(m.avgReturnPct, 1)}
+                  </div>
+                  <div className="mt-0.5 font-mono-num text-[10px] text-slate-400">
+                    Win {m.winRatePct.toFixed(0)}%
+                  </div>
+                  <div className="font-mono-num text-[10px] text-slate-500">
+                    Med {formatSignedPct(m.medianReturnPct, 1)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Color-Coded Year × Month Heatmap Grid */}
+          <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-6 space-y-4">
+            <div>
+              <h3 className="text-sm font-semibold text-white">
+                Year × Month Return Heatmap ({matrix.rows.length} Years)
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Color-coded monthly returns with full-year performance column
+              </p>
+            </div>
+
+            <div className="overflow-x-auto max-h-[460px] overflow-y-auto terminal-scroll">
+              <table className="w-full text-center text-xs font-mono-num border-separate border-spacing-1">
+                <thead>
+                  <tr className="text-slate-400">
+                    <th className="py-1.5 px-2 text-left font-sans">Year</th>
+                    {matrix.months.map((m) => (
+                      <th key={m.label} className="py-1.5 px-1.5 font-sans">
+                        {m.label}
+                      </th>
+                    ))}
+                    <th className="py-1.5 px-2 text-right font-sans">Annual</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {matrix.rows.map((row) => (
+                    <tr key={row.year}>
+                      <td className="py-1.5 px-2 text-left font-semibold text-slate-200">
+                        {row.year}
+                      </td>
+                      {row.months.map((val, idx) => (
+                        <td
+                          key={idx}
+                          className={`py-1.5 px-1.5 rounded ${heatCellClass(val)}`}
+                        >
+                          {val !== null ? `${val > 0 ? "+" : ""}${val.toFixed(1)}%` : "—"}
+                        </td>
+                      ))}
+                      <td
+                        className={`py-1.5 px-2 text-right font-semibold ${
+                          row.annualReturnPct >= 0 ? "text-[#10B981]" : "text-[#F43F5E]"
+                        }`}
+                      >
+                        {formatSignedPct(row.annualReturnPct, 1)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODE 3: PATTERN & TIME MACHINE ================= */}
+      {mode === "pattern" && (
         <div data-testid="pattern-time-machine-panel" className="space-y-6">
-          {/* Statistical Scorecard */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
             <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-6">
               <span className="text-xs font-medium text-slate-400">Bullish vs Bearish Odds</span>
@@ -451,7 +688,6 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
             </div>
           </div>
 
-          {/* Rolling Pattern ECharts Projection */}
           <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
@@ -502,7 +738,6 @@ export function SeasonalityTab({ instrument }: { instrument: MarketInstrument })
               <EChartWrapper option={patternOption} />
             </div>
 
-            {/* Top Analogues Table */}
             <div className="pt-4 border-t border-white/[0.08] overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead>

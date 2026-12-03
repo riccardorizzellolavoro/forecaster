@@ -1,13 +1,20 @@
 /**
- * Unified Upcoming Calendar Engine (Earnings & Dividends) + Polymarket Gamma API Adapter.
- * Includes rich offline seed datasets (historical EPS Actual vs Estimate, Analyst Rating splits,
- * dividend yield histories, and Polymarket probabilities) with graceful live Polymarket sync.
+ * Unified Upcoming Calendar Engine (Earnings & Dividends) + Revenue Actual vs. Estimate
+ * + CSV/JSON Export + Polymarket Gamma API Adapter.
  */
 
 export interface EpsHistoryPoint {
   quarter: string;
   estimate: number;
   actual: number;
+  surprisePct: number;
+  beat: boolean;
+}
+
+export interface RevenueHistoryPoint {
+  quarter: string;
+  estimateB: number;
+  actualB: number;
   surprisePct: number;
   beat: boolean;
 }
@@ -42,7 +49,9 @@ export interface EarningsCalendarEvent {
   epsEstimate: number;
   revenueEstimateB: number;
   historicalBeatRatePct: number;
+  historicalRevenueBeatRatePct: number;
   epsHistory: EpsHistoryPoint[];
+  revenueHistory: RevenueHistoryPoint[];
   analystRatings: AnalystRatings;
   polymarket: PolymarketEventOdds;
 }
@@ -63,7 +72,45 @@ export interface DividendCalendarEvent {
   yieldHistory: Array<{ year: string; yieldPct: number; annualDiv: number }>;
 }
 
-export const UPCOMING_EARNINGS: EarningsCalendarEvent[] = [
+export function computeBeatRatePct<T extends { beat: boolean }>(history: T[]): number {
+  if (history.length === 0) return 0;
+  const beats = history.filter((h) => h.beat).length;
+  return Number(((beats / history.length) * 100).toFixed(1));
+}
+
+function buildRevHistory(
+  epsHistory: EpsHistoryPoint[],
+  latestRevEstB: number,
+  seedOffset: number
+): RevenueHistoryPoint[] {
+  const n = epsHistory.length;
+  return epsHistory.map((ep, idx) => {
+    const scale = 0.78 + (idx / Math.max(n - 1, 1)) * 0.2;
+    const estB = Number((latestRevEstB * scale).toFixed(2));
+    // Deterministic revenue surprise correlated with EPS beat + slight variance
+    const surpriseFactor = ep.beat
+      ? 0.012 + (((idx + seedOffset) % 4) * 0.008)
+      : idx % 2 === 0
+      ? -0.011
+      : 0.004;
+    const actB = Number((estB * (1 + surpriseFactor)).toFixed(2));
+    const surprisePct = Number((((actB - estB) / Math.max(estB, 0.01)) * 100).toFixed(2));
+    return {
+      quarter: ep.quarter,
+      estimateB: estB,
+      actualB: actB,
+      surprisePct,
+      beat: actB >= estB,
+    };
+  });
+}
+
+type RawEarningsSeed = Omit<
+  EarningsCalendarEvent,
+  "revenueHistory" | "historicalRevenueBeatRatePct"
+>;
+
+const RAW_EARNINGS: RawEarningsSeed[] = [
   {
     id: "earn-nvda-20261210",
     symbol: "NASDAQ:NVDA",
@@ -386,6 +433,15 @@ export const UPCOMING_EARNINGS: EarningsCalendarEvent[] = [
   },
 ];
 
+export const UPCOMING_EARNINGS: EarningsCalendarEvent[] = RAW_EARNINGS.map((item, idx) => {
+  const revenueHistory = buildRevHistory(item.epsHistory, item.revenueEstimateB, idx);
+  return {
+    ...item,
+    revenueHistory,
+    historicalRevenueBeatRatePct: computeBeatRatePct(revenueHistory),
+  };
+});
+
 export const UPCOMING_DIVIDENDS: DividendCalendarEvent[] = [
   {
     id: "div-aapl-20261211",
@@ -506,10 +562,49 @@ export function findEarningsForSymbol(symbol: string): EarningsCalendarEvent | n
   );
 }
 
-/**
- * Fetches live read-only event probabilities from Polymarket Gamma API with graceful fallback
- * to the local SQLite seed record when offline or when no active ticker-specific contract matches.
- */
+export function serializeCalendarToCsv(
+  eventType: "earnings" | "dividends",
+  earnings: EarningsCalendarEvent[],
+  dividends: DividendCalendarEvent[]
+): string {
+  if (eventType === "earnings") {
+    const header = "Date,Time,Symbol,Company,Market,Sector,MarketCapB,EpsEst,RevEstB,EpsBeatRatePct,RevBeatRatePct,PolymarketYesPct";
+    const lines = earnings.map((e) =>
+      [
+        e.date,
+        e.timeOfDay,
+        e.symbol,
+        `"${e.companyName.replace(/"/g, '""')}"`,
+        e.market,
+        `"${e.sector}"`,
+        e.marketCapB,
+        e.epsEstimate,
+        e.revenueEstimateB,
+        e.historicalBeatRatePct,
+        e.historicalRevenueBeatRatePct,
+        e.polymarket.yesProbabilityPct,
+      ].join(",")
+    );
+    return [header, ...lines].join("\n");
+  }
+  const header = "ExDate,PayDate,Symbol,Company,Market,Sector,MarketCapB,PayoutUsd,AnnualYieldPct,Frequency";
+  const lines = dividends.map((d) =>
+    [
+      d.exDate,
+      d.payDate,
+      d.symbol,
+      `"${d.companyName.replace(/"/g, '""')}"`,
+      d.market,
+      `"${d.sector}"`,
+      d.marketCapB,
+      d.payoutAmount,
+      d.annualYieldPct,
+      d.frequency,
+    ].join(",")
+  );
+  return [header, ...lines].join("\n");
+}
+
 export async function fetchLivePolymarketOdds(
   fallback: PolymarketEventOdds,
   ticker: string,

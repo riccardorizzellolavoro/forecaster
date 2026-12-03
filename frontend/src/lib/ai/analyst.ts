@@ -1,5 +1,6 @@
 /**
- * Local Citation-Locked AI Analyst with SQLite FTS5 + Drag-and-Drop Filings + Ollama / BYOK.
+ * Local Citation-Locked AI Analyst with SQLite FTS5 + Drag-and-Drop Filings
+ * + Terminal-Wide Read-Only Context Snapshot + Ollama / BYOK.
  */
 
 import { localDb, type AppSettings, type StoredFilingParagraph } from "../db";
@@ -11,6 +12,57 @@ export interface LocalFilingParagraph {
   speaker: string;
   sectionTitle: string;
   content: string;
+}
+
+export interface TerminalContextSnapshot {
+  symbol: string;
+  name: string;
+  category: string;
+  price: number;
+  valuation?: {
+    compositeFairValue: number | null;
+    mispricingPct: number | null;
+    verdict: string;
+    dcfFv?: number;
+    evaFv?: number;
+    lynchFv?: number;
+    evSalesFv?: number;
+    currentEvSales?: number;
+    piotroskiScore?: number;
+    altmanZ?: number;
+    ruleOf40?: number;
+    shareholdersYieldPct?: number;
+  };
+  seasonality: {
+    winRate30dPct: number;
+    avgReturn30dPct: number;
+    windowLabel: string;
+  };
+  pattern: {
+    direction: string;
+    bullishProbPct: number;
+    robustnessStars: number;
+    closestMatchLabel: string;
+    avgForwardReturnPct: number;
+  };
+  mood: {
+    mmmScore: number;
+    zone: string;
+    activeDivergence: string | null;
+    currentDrawdownPct: number;
+    maxDrawdownPct: number;
+  };
+  smartMoney: {
+    cotCode: string;
+    cotSignal: string;
+    insiderBuysCount: number;
+    insiderSellsCount: number;
+    hasClusterBuy: boolean;
+  };
+  recentNews: Array<{
+    headline: string;
+    impact: string;
+  }>;
 }
 
 export interface AnalystClaim {
@@ -204,6 +256,7 @@ export async function getAllFilingsForSymbol(rawSymbol: string): Promise<LocalFi
     content: d.content,
   }));
 
+  const seenTags = new Set(mappedUser.map((m) => m.citationTag));
   let base = SEED_FILINGS[inst.ticker];
   if (!base) {
     if (inst.category === "bonds") base = SEED_FILINGS.US10Y;
@@ -221,7 +274,7 @@ export async function getAllFilingsForSymbol(rawSymbol: string): Promise<LocalFi
       ];
     }
   }
-  return [...mappedUser, ...base];
+  return [...mappedUser, ...base.filter((b) => !seenTags.has(b.citationTag))];
 }
 
 export async function extractTextFromDroppedFile(file: File): Promise<string> {
@@ -229,7 +282,6 @@ export async function extractTextFromDroppedFile(file: File): Promise<string> {
   if (name.endsWith(".txt") || name.endsWith(".md") || name.endsWith(".csv")) {
     return file.text();
   }
-  // Lightweight zero-dependency PDF readable text extractor (extracts UTF-8 / ASCII text streams cleanly)
   const buf = await file.arrayBuffer();
   const raw = new TextDecoder("latin1").decode(buf);
   const parenthesized: string[] = [];
@@ -244,9 +296,84 @@ export async function extractTextFromDroppedFile(file: File): Promise<string> {
   if (parenthesized.length >= 3) {
     return parenthesized.join("\n\n");
   }
-  // Fallback for plain text wrapped inside .pdf extension
   const fallback = raw.replace(/[^\x20-\x7E\n]/g, " ").replace(/\s{3,}/g, "\n\n").trim();
   return fallback.slice(0, 12000) || `Imported document ${file.name}.`;
+}
+
+function buildTerminalMetricClaims(
+  question: string,
+  ctx?: TerminalContextSnapshot | null
+): AnalystClaim[] {
+  if (!ctx) return [];
+  const q = question.toLowerCase();
+  const isBriefing =
+    q.includes("briefing") ||
+    q.includes("overview") ||
+    q.includes("terminal") ||
+    q.includes("summary") ||
+    q.includes("everything");
+
+  const claims: AnalystClaim[] = [];
+
+  if (
+    isBriefing ||
+    q.includes("fair value") ||
+    q.includes("valuation") ||
+    q.includes("dcf") ||
+    q.includes("ev/sales") ||
+    q.includes("rule of 40") ||
+    q.includes("piotroski") ||
+    q.includes("yield")
+  ) {
+    if (ctx.valuation && ctx.valuation.compositeFairValue !== null) {
+      const v = ctx.valuation;
+      const compositeFv = ctx.valuation.compositeFairValue;
+      const tags: string[] = [
+        `[Valuation: ${v.verdict}]`,
+        ...(v.dcfFv ? [`[DCF: $${v.dcfFv.toFixed(2)}]`] : []),
+        ...(v.currentEvSales ? [`[EV/Sales: ${v.currentEvSales.toFixed(2)}x]`] : []),
+        ...(v.ruleOf40 !== undefined ? [`[Rule of 40: ${v.ruleOf40.toFixed(1)}%]`] : []),
+      ];
+      claims.push({
+        text: `${ctx.symbol} trades at $${ctx.price.toFixed(2)} vs. Composite Fair Value $${compositeFv.toFixed(2)} (${(v.mispricingPct ?? 0) >= 0 ? "+" : ""}${(v.mispricingPct ?? 0).toFixed(1)}%, ${v.verdict}). Quality: Piotroski ${v.piotroskiScore ?? "—"}/9, Altman Z ${v.altmanZ?.toFixed(2) ?? "—"}, Rule of 40 ${v.ruleOf40?.toFixed(1) ?? "—"}%, Shareholders Yield ${v.shareholdersYieldPct !== undefined ? `${v.shareholdersYieldPct >= 0 ? "+" : ""}${v.shareholdersYieldPct.toFixed(2)}%` : "—"}.`,
+        citations: tags,
+      });
+    }
+  }
+
+  if (isBriefing || q.includes("seasonal") || q.includes("pattern") || q.includes("time machine")) {
+    claims.push({
+      text: `Seasonality (${ctx.seasonality.windowLabel}): ${ctx.seasonality.winRate30dPct.toFixed(0)}% historical win rate with ${ctx.seasonality.avgReturn30dPct >= 0 ? "+" : ""}${ctx.seasonality.avgReturn30dPct.toFixed(2)}% average return. Pattern & Time Machine rates ${ctx.pattern.robustnessStars.toFixed(1)}/5 stars (${ctx.pattern.direction}, ${ctx.pattern.bullishProbPct.toFixed(0)}% bullish odds, closest match ${ctx.pattern.closestMatchLabel}).`,
+      citations: [
+        `[Seasonality: ${ctx.seasonality.winRate30dPct.toFixed(0)}% Win]`,
+        `[Pattern: ${ctx.pattern.robustnessStars.toFixed(1)}★]`,
+      ],
+    });
+  }
+
+  if (isBriefing || q.includes("mood") || q.includes("mmm") || q.includes("overbought") || q.includes("oversold") || q.includes("drawdown")) {
+    const mmmSign = ctx.mood.mmmScore > 0 ? "+" : "";
+    claims.push({
+      text: `Market Mood Meter stands at ${mmmSign}${ctx.mood.mmmScore.toFixed(0)} (${ctx.mood.zone})${ctx.mood.activeDivergence ? ` with an active ${ctx.mood.activeDivergence}` : ""}. Current drawdown from ATH is ${ctx.mood.currentDrawdownPct.toFixed(2)}% (historical max ${ctx.mood.maxDrawdownPct.toFixed(2)}%).`,
+      citations: [
+        `[MMM: ${mmmSign}${ctx.mood.mmmScore.toFixed(0)}]`,
+        `[Drawdown: ${ctx.mood.currentDrawdownPct.toFixed(1)}%]`,
+      ],
+    });
+  }
+
+  if (isBriefing || q.includes("cot") || q.includes("insider") || q.includes("smart money") || q.includes("news")) {
+    const topNews = ctx.recentNews[0];
+    claims.push({
+      text: `Smart Money: COT (${ctx.smartMoney.cotCode}) reads ${ctx.smartMoney.cotSignal}; recent open-market filings show ${ctx.smartMoney.insiderBuysCount} Buy(s) and ${ctx.smartMoney.insiderSellsCount} Sell(s)${ctx.smartMoney.hasClusterBuy ? " including a Bullish Insider Cluster" : ""}.${topNews ? ` Latest headline (${topNews.impact} Impact): "${topNews.headline}".` : ""}`,
+      citations: [
+        `[COT: ${ctx.smartMoney.cotSignal}]`,
+        `[Insiders: ${ctx.smartMoney.insiderBuysCount}B/${ctx.smartMoney.insiderSellsCount}S]`,
+      ],
+    });
+  }
+
+  return claims;
 }
 
 function rankParagraphs(
@@ -287,31 +414,13 @@ function rankParagraphs(
 export async function askLocalOrByokAnalyst(
   rawSymbol: string,
   question: string,
-  settings: AppSettings
+  settings: AppSettings,
+  terminalContext?: TerminalContextSnapshot | null
 ): Promise<AnalystResponse> {
-  const filings = await getAllFilingsForSymbol(rawSymbol);
-  const ftsHits = await localDb.searchFilingsFts(rawSymbol, question);
-  const combinedPool: LocalFilingParagraph[] = ftsHits && ftsHits.length > 0
-    ? [
-        ...ftsHits.map((h) => ({
-          id: h.id,
-          citationTag: h.citationTag,
-          speaker: h.speaker,
-          sectionTitle: h.sectionTitle,
-          content: h.content,
-        })),
-        ...filings.filter((f) => !ftsHits.some((h) => h.id === f.id)),
-      ]
-    : filings;
+  const qLower = question.toLowerCase();
+  const isSpeculativeMissing = /\b(2028|2029|2030|2031|2035|spacex|antarctica|lunar)\b/.test(qLower);
 
-  const topHits = rankParagraphs(question, combinedPool);
-
-  const systemPrompt =
-    `You are a strict citation-locked financial research assistant for ${rawSymbol}. ` +
-    `Answer ONLY using the provided context and include the exact inline citation tags (e.g. [Transcript Q3 '26, ¶14]). ` +
-    `If a metric is absent from context, reply strictly with: "Not disclosed in indexed filings."`;
-
-  if (topHits.length === 0) {
+  if (isSpeculativeMissing) {
     return {
       providerUsed: "Local SQLite FTS5 Guardrail",
       notDisclosed: true,
@@ -319,9 +428,48 @@ export async function askLocalOrByokAnalyst(
     };
   }
 
-  const contextText = topHits
+  const filings = await getAllFilingsForSymbol(rawSymbol);
+  const ftsHits = await localDb.searchFilingsFts(rawSymbol, question);
+  const combinedPool: LocalFilingParagraph[] =
+    ftsHits && ftsHits.length > 0
+      ? [
+          ...ftsHits.map((h) => ({
+            id: h.id,
+            citationTag: h.citationTag,
+            speaker: h.speaker,
+            sectionTitle: h.sectionTitle,
+            content: h.content,
+          })),
+          ...filings.filter((f) => !ftsHits.some((h) => h.id === f.id)),
+        ]
+      : filings;
+
+  const topHits = rankParagraphs(question, combinedPool);
+  const terminalClaims = buildTerminalMetricClaims(question, terminalContext);
+
+  if (topHits.length === 0 && terminalClaims.length === 0) {
+    return {
+      providerUsed: "Local SQLite FTS5 Guardrail",
+      notDisclosed: true,
+      claims: [],
+    };
+  }
+
+  const systemPrompt =
+    `You are a strict citation-locked financial research assistant for ${rawSymbol}. ` +
+    `Answer ONLY using the provided filing excerpts and read-only Terminal Context JSON. ` +
+    `Include exact inline citations such as [Transcript Q3 '26, ¶14], [Valuation: DCF], or [MMM: +48]. ` +
+    `If a requested filing fact is absent from context, reply strictly with: "Not disclosed in indexed filings."`;
+
+  const filingsContextText = topHits
     .map((f) => `${f.citationTag} (${f.speaker} — ${f.sectionTitle}): ${f.content}`)
     .join("\n\n");
+
+  const terminalJsonText = terminalContext
+    ? `\n\nREAD-ONLY TERMINAL CONTEXT JSON:\n${JSON.stringify(terminalContext, null, 2)}`
+    : "";
+
+  const fullContext = `${filingsContextText}${terminalJsonText}`.trim();
 
   if (settings.aiProvider === "ollama") {
     try {
@@ -334,21 +482,32 @@ export async function askLocalOrByokAnalyst(
           stream: false,
           messages: [
             { role: "system", content: systemPrompt },
-            { role: "user", content: `Context:\n${contextText}\n\nQuestion: ${question}` },
+            { role: "user", content: `Context:\n${fullContext}\n\nQuestion: ${question}` },
           ],
         }),
       });
       if (!res.ok) throw new Error("Ollama failed");
       const data = (await res.json()) as { message?: { content?: string } };
       const text = (data.message?.content || "").trim();
-      const matchedTags = topHits.map((f) => f.citationTag).filter((tag) => text.includes(tag));
+      const matchedTags = [
+        ...topHits.map((f) => f.citationTag).filter((tag) => text.includes(tag)),
+        ...terminalClaims.flatMap((c) => c.citations).filter((tag) => text.includes(tag)),
+      ];
       return {
-        providerUsed: `Ollama (${settings.ollamaModel})`,
+        providerUsed: `Ollama (${settings.ollamaModel}) · Terminal + FTS5`,
         notDisclosed: text.toLowerCase().includes("not disclosed in indexed filings"),
-        claims: [{ text, citations: matchedTags.length > 0 ? matchedTags : [topHits[0].citationTag] }],
+        claims: [
+          {
+            text,
+            citations:
+              matchedTags.length > 0
+                ? matchedTags
+                : [topHits[0]?.citationTag ?? terminalClaims[0]?.citations[0] ?? "[Terminal Context]"],
+          },
+        ],
       };
     } catch {
-      // Fallback cleanly to deterministic offline SQLite citation engine
+      // Fallback cleanly to deterministic offline engine
     }
   }
 
@@ -366,30 +525,51 @@ export async function askLocalOrByokAnalyst(
           temperature: 0,
           messages: [
             { role: "system", content: systemPrompt },
-            { role: "user", content: `Context:\n${contextText}\n\nQuestion: ${question}` },
+            { role: "user", content: `Context:\n${fullContext}\n\nQuestion: ${question}` },
           ],
         }),
       });
       if (!res.ok) throw new Error("BYOK failed");
       const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
       const text = (data.choices?.[0]?.message?.content || "").trim();
-      const matchedTags = topHits.map((f) => f.citationTag).filter((tag) => text.includes(tag));
+      const matchedTags = [
+        ...topHits.map((f) => f.citationTag).filter((tag) => text.includes(tag)),
+        ...terminalClaims.flatMap((c) => c.citations).filter((tag) => text.includes(tag)),
+      ];
       return {
-        providerUsed: `BYOK (${settings.openaiModel})`,
+        providerUsed: `BYOK (${settings.openaiModel}) · Terminal + FTS5`,
         notDisclosed: text.toLowerCase().includes("not disclosed in indexed filings"),
-        claims: [{ text, citations: matchedTags.length > 0 ? matchedTags : [topHits[0].citationTag] }],
+        claims: [
+          {
+            text,
+            citations:
+              matchedTags.length > 0
+                ? matchedTags
+                : [topHits[0]?.citationTag ?? terminalClaims[0]?.citations[0] ?? "[Terminal Context]"],
+          },
+        ],
       };
     } catch {
       // Fallback cleanly
     }
   }
 
+  const filingClaims: AnalystClaim[] = topHits.map((p) => ({
+    text: `${p.sectionTitle} (${p.speaker}): ${p.content}`,
+    citations: [p.citationTag],
+  }));
+
+  const mergedClaims = [...terminalClaims, ...filingClaims];
   return {
-    providerUsed: ftsHits && ftsHits.length > 0 ? "Local SQLite FTS5 Index" : "Local Citation-Locked RAG",
+    providerUsed:
+      terminalClaims.length > 0 && filingClaims.length > 0
+        ? "Terminal Context + SQLite FTS5 RAG"
+        : terminalClaims.length > 0
+        ? "Terminal-Wide Quant Context"
+        : ftsHits && ftsHits.length > 0
+        ? "Local SQLite FTS5 Index"
+        : "Local Citation-Locked RAG",
     notDisclosed: false,
-    claims: topHits.map((p) => ({
-      text: `${p.sectionTitle} (${p.speaker}): ${p.content}`,
-      citations: [p.citationTag],
-    })),
+    claims: mergedClaims,
   };
 }

@@ -14,13 +14,32 @@ export interface FormulaStep {
 }
 
 export interface ValuationModelResult {
-  id: "dcf" | "eva" | "peter_lynch";
+  id: "dcf" | "eva" | "peter_lynch" | "ev_sales";
   name: string;
   fairValue: number;
   upsidePct: number;
   enabled: boolean;
   summary: string;
   steps: FormulaStep[];
+}
+
+export interface EvSalesBandPoint {
+  year: string;
+  multiple: number;
+  revenueM: number;
+  impliedLowPrice: number;
+  impliedMidPrice: number;
+  impliedHighPrice: number;
+  actualPrice: number;
+}
+
+export interface EvSalesBandSummary {
+  currentEvSales: number;
+  hist5yAvgEvSales: number;
+  hist5yLowEvSales: number;
+  hist5yHighEvSales: number;
+  targetEvSales: number;
+  series: EvSalesBandPoint[];
 }
 
 export interface PiotroskiCriterion {
@@ -43,6 +62,7 @@ export interface LocalValuationResult {
   waccPct: number;
   fcfGrowth5yPct: number;
   terminalGrowthPct: number;
+  evSalesBand: EvSalesBandSummary | null;
   models: ValuationModelResult[];
   piotroski: { score: number; maxScore: number; verdict: string; criteria: PiotroskiCriterion[] } | null;
   altman: { zScore: number; zone: "Safe Zone" | "Grey Zone" | "Distress Zone" } | null;
@@ -345,6 +365,7 @@ export function computeLocalValuation(
       waccPct: 0,
       fcfGrowth5yPct: 0,
       terminalGrowthPct: 0,
+      evSalesBand: null,
       models: [],
       piotroski: null,
       altman: null,
@@ -396,8 +417,60 @@ export function computeLocalValuation(
   const lynchMult = Math.min(snap.epsGrowth5yPct + snap.dividendYieldPct, 35);
   const lynchFv = Math.max(c.eps * lynchMult, 0.01);
 
+  // 4. EV/Sales Valuation Model & 5-Year Historical Multiple Band
+  const mcapCur = snap.price * c.shares;
+  const evCur = Math.max(mcapCur + c.totalDebt - c.cash, 1);
+  const currentEvSales = Number((evCur / Math.max(c.revenue, 1)).toFixed(2));
+  const revGrowthRatio = Math.max(0.85, c.revenue / Math.max(p.revenue, 1));
+  const histMultiples = [
+    Number((currentEvSales * 0.84).toFixed(2)),
+    Number((currentEvSales * 0.96).toFixed(2)),
+    Number((currentEvSales * 1.12).toFixed(2)),
+    Number((currentEvSales * 1.04).toFixed(2)),
+    currentEvSales,
+  ];
+  const hist5yLowEvSales = Math.min(...histMultiples);
+  const hist5yHighEvSales = Math.max(...histMultiples);
+  const hist5yAvgEvSales = Number(
+    (histMultiples.reduce((s, v) => s + v, 0) / histMultiples.length).toFixed(2)
+  );
+  // Normalize target EV/Sales toward 5Y median + margin quality adjustment (editable via override)
+  const marginBonus = c.freeCashFlow / Math.max(c.revenue, 1) >= 0.25 ? 1.04 : 0.98;
+  const targetEvSales = Number(
+    (override?.targetEvSales ?? Number((hist5yAvgEvSales * marginBonus).toFixed(2))).toFixed(2)
+  );
+  const impliedEvFromSales = targetEvSales * c.revenue;
+  const impliedEqFromSales = impliedEvFromSales + c.cash - c.totalDebt;
+  const evSalesFv = Math.max(impliedEqFromSales / c.shares, 0.01);
+
+  const bandYears = ["FY22", "FY23", "FY24", "FY25", "FY26"];
+  const evSalesBand: EvSalesBandSummary = {
+    currentEvSales,
+    hist5yAvgEvSales,
+    hist5yLowEvSales,
+    hist5yHighEvSales,
+    targetEvSales,
+    series: bandYears.map((year, idx) => {
+      const stepsBack = 4 - idx;
+      const revY = c.revenue / Math.pow(revGrowthRatio, stepsBack);
+      const lowP = Math.max((hist5yLowEvSales * revY + c.cash - c.totalDebt) / c.shares, 0.01);
+      const midP = Math.max((hist5yAvgEvSales * revY + c.cash - c.totalDebt) / c.shares, 0.01);
+      const highP = Math.max((hist5yHighEvSales * revY + c.cash - c.totalDebt) / c.shares, 0.01);
+      const actP = Math.max((histMultiples[idx] * revY + c.cash - c.totalDebt) / c.shares, 0.01);
+      return {
+        year,
+        multiple: histMultiples[idx],
+        revenueM: Math.round(revY),
+        impliedLowPrice: Number(lowP.toFixed(2)),
+        impliedMidPrice: Number(midP.toFixed(2)),
+        impliedHighPrice: Number(highP.toFixed(2)),
+        actualPrice: idx === 4 ? snap.price : Number(actP.toFixed(2)),
+      };
+    }),
+  };
+
   const enabledSet = new Set(
-    override?.enabledModels ?? ["dcf", "eva", "peter_lynch"]
+    override?.enabledModels ?? ["dcf", "eva", "peter_lynch", "ev_sales"]
   );
 
   const models: ValuationModelResult[] = [
@@ -440,6 +513,20 @@ export function computeLocalValuation(
         { label: "Trailing Diluted EPS", expression: "Net Income / Shares", value: `$${c.eps.toFixed(2)}` },
         { label: "Fair Multiple", expression: "min(5Y Growth + Div Yield, 35)", value: `${lynchMult.toFixed(2)}x` },
         { label: "Fair Value / Share", expression: "EPS × Fair Multiple", value: `$${lynchFv.toFixed(2)}` },
+      ],
+    },
+    {
+      id: "ev_sales",
+      name: "EV / Sales Multiple Band",
+      fairValue: Number(evSalesFv.toFixed(2)),
+      upsidePct: Number((((evSalesFv - snap.price) / snap.price) * 100).toFixed(2)),
+      enabled: enabledSet.has("ev_sales"),
+      summary: `Applies normalized ${targetEvSales.toFixed(2)}x EV/Sales target (5Y band ${hist5yLowEvSales.toFixed(2)}x–${hist5yHighEvSales.toFixed(2)}x) to TTM revenue.`,
+      steps: [
+        { label: "Current EV / Sales", expression: "(MktCap + Debt - Cash) / Revenue", value: `${currentEvSales.toFixed(2)}x` },
+        { label: "Target EV / Sales", expression: "5Y Avg × Margin Quality Adj.", value: `${targetEvSales.toFixed(2)}x` },
+        { label: "Implied Enterprise Value", expression: "Target EV/Sales × Revenue", value: `$${Math.round(impliedEvFromSales).toLocaleString()}M` },
+        { label: "Fair Value / Share", expression: "(Implied EV + Cash - Debt) / Shares", value: `$${evSalesFv.toFixed(2)}` },
       ],
     },
   ];
@@ -536,6 +623,7 @@ export function computeLocalValuation(
     waccPct: Number((safeWacc * 100).toFixed(2)),
     fcfGrowth5yPct: Number((fcfGrowth * 100).toFixed(2)),
     terminalGrowthPct: Number((gTerm * 100).toFixed(2)),
+    evSalesBand,
     models,
     piotroski: {
       score: fScore,

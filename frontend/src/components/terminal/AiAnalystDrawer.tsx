@@ -17,6 +17,7 @@ import {
   getAllFilingsForSymbol,
   type AnalystResponse,
   type LocalFilingParagraph,
+  type TerminalContextSnapshot,
 } from "@/lib/ai/analyst";
 import { localDb, type AppSettings } from "@/lib/db";
 
@@ -24,11 +25,13 @@ interface AiAnalystDrawerProps {
   symbol: string;
   open: boolean;
   settings: AppSettings;
+  terminalContext?: TerminalContextSnapshot;
   onOpenSettings: () => void;
   onClose: () => void;
 }
 
 const PROMPT_CHIPS = [
+  "Terminal-wide quant briefing",
   "Scan earnings call for red flags",
   "Compare Q3 vs Q4 management tone",
   "Summarize guidance & capex shifts",
@@ -44,6 +47,7 @@ export function AiAnalystDrawer({
   symbol,
   open,
   settings,
+  terminalContext,
   onOpenSettings,
   onClose,
 }: AiAnalystDrawerProps) {
@@ -85,7 +89,7 @@ export function AiAnalystDrawer({
       setAsking(true);
       setQuestion("");
       try {
-        const res = await askLocalOrByokAnalyst(symbol, q, settings);
+        const res = await askLocalOrByokAnalyst(symbol, q, settings, terminalContext);
         setHistory((prev) => [
           ...prev,
           { id: `${Date.now()}-${Math.random()}`, question: q, response: res },
@@ -99,7 +103,7 @@ export function AiAnalystDrawer({
         setAsking(false);
       }
     },
-    [symbol, settings, asking, filings]
+    [symbol, settings, terminalContext, asking, filings]
   );
 
   const handleCitationClick = (tag: string) => {

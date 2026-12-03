@@ -4,6 +4,7 @@ import React, { useMemo, useRef, useState } from "react";
 import type { EChartsOption, SeriesOption } from "echarts";
 import { Camera, ChevronDown, ChevronRight } from "lucide-react";
 import { EChartWrapper } from "@/components/charts/EChartWrapper";
+import { PresetToolbar } from "@/components/terminal/PresetToolbar";
 import { exportEChartContainerAsPng } from "@/lib/exportChart";
 import type { MarketInstrument } from "@/lib/markets";
 import { computeMoodAndDrawdown } from "@/lib/quant/moodDrawdown";
@@ -11,6 +12,7 @@ import { computeMoodAndDrawdown } from "@/lib/quant/moodDrawdown";
 export function MoodDrawdownTab({ instrument }: { instrument: MarketInstrument }) {
   const [showSubIndicators, setShowSubIndicators] = useState(false);
   const mmmBoxRef = useRef<HTMLDivElement | null>(null);
+  const ddBoxRef = useRef<HTMLDivElement | null>(null);
 
   const data = useMemo(() => computeMoodAndDrawdown(instrument.symbol), [instrument.symbol]);
 
@@ -224,6 +226,17 @@ export function MoodDrawdownTab({ instrument }: { instrument: MarketInstrument }
 
   return (
     <div data-testid="mood-drawdown-panel" className="space-y-6">
+      {/* Saved Mood & Drawdown Presets */}
+      <PresetToolbar
+        tool="mood"
+        currentConfig={{ showSubIndicators }}
+        onApplyConfig={(cfg) => {
+          if (typeof cfg.showSubIndicators === "boolean") {
+            setShowSubIndicators(cfg.showSubIndicators);
+          }
+        }}
+      />
+
       {/* Row 1: Market Mood Meter Speedometer + Historical Oscillator */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-4 rounded-xl bg-[#12161F] border border-white/[0.08] p-6 flex flex-col justify-between gap-4">
@@ -396,16 +409,32 @@ export function MoodDrawdownTab({ instrument }: { instrument: MarketInstrument }
       </div>
 
       <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-6 space-y-5">
-        <div>
-          <h2 className="text-sm font-semibold text-white">
-            Underwater Drawdown Curve · {instrument.symbol}
-          </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            5-year rolling distance below running all-time high &amp; top 5 historical drawdowns
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white">
+              Underwater Drawdown Curve · {instrument.symbol}
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              5-year rolling distance below running all-time high &amp; top 5 historical drawdowns
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              exportEChartContainerAsPng(
+                ddBoxRef.current,
+                `Forecaster_${instrument.ticker}_Drawdown.png`,
+                `${instrument.symbol} · Historical Drawdown Curve`
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] px-3 py-1.5 text-xs text-slate-300 cursor-pointer"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            Export PNG
+          </button>
         </div>
 
-        <div data-testid="drawdown-chart" className="h-[240px] w-full">
+        <div ref={ddBoxRef} data-testid="drawdown-chart" className="h-[240px] w-full">
           <EChartWrapper option={drawdownOption} />
         </div>
 

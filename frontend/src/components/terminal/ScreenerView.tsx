@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { RotateCcw, SlidersHorizontal, Star, X } from "lucide-react";
+import { PresetToolbar } from "@/components/terminal/PresetToolbar";
 import type { MarketCategoryId } from "@/lib/markets";
 import {
   runLocalScreener,
@@ -238,6 +239,39 @@ export function ScreenerView({ onSelectSymbol }: ScreenerViewProps) {
           </div>
         )}
       </div>
+
+      {/* Saved Screener Presets */}
+      <PresetToolbar
+        tool="screener"
+        currentConfig={{
+          mode,
+          minUpside,
+          minPiotroski,
+          minRuleOf40,
+          minAltmanZ,
+          minSeasonalWr,
+          minPatternStars,
+          minPatternProb,
+          moodFilter,
+          onlyInsiderBuys,
+          onlyInsiderCluster,
+          category,
+        }}
+        onApplyConfig={(cfg) => {
+          if (typeof cfg.mode === "string") setMode(cfg.mode as ScreenerMode);
+          if (typeof cfg.minUpside === "string") setMinUpside(cfg.minUpside);
+          if (typeof cfg.minPiotroski === "string") setMinPiotroski(cfg.minPiotroski);
+          if (typeof cfg.minRuleOf40 === "string") setMinRuleOf40(cfg.minRuleOf40);
+          if (typeof cfg.minAltmanZ === "string") setMinAltmanZ(cfg.minAltmanZ);
+          if (typeof cfg.minSeasonalWr === "string") setMinSeasonalWr(cfg.minSeasonalWr);
+          if (typeof cfg.minPatternStars === "string") setMinPatternStars(cfg.minPatternStars);
+          if (typeof cfg.minPatternProb === "string") setMinPatternProb(cfg.minPatternProb);
+          if (typeof cfg.moodFilter === "string") setMoodFilter(cfg.moodFilter as ScreenerFilter["moodFilter"]);
+          if (typeof cfg.onlyInsiderBuys === "boolean") setOnlyInsiderBuys(cfg.onlyInsiderBuys);
+          if (typeof cfg.onlyInsiderCluster === "boolean") setOnlyInsiderCluster(cfg.onlyInsiderCluster);
+          if (typeof cfg.category === "string") setCategory(cfg.category as "all" | MarketCategoryId);
+        }}
+      />
 
       {/* Collapsible Filters Drawer */}
       {filtersOpen && (

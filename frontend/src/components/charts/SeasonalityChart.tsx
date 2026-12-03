@@ -9,7 +9,13 @@ interface SeasonalityChartProps {
   curves: SeasonalPoint[];
   startDoy: number;
   endDoy: number;
-  visibleHorizons: { y10: boolean; y20: boolean; y30: boolean; currentYear?: boolean };
+  visibleHorizons: {
+    y10: boolean;
+    y20: boolean;
+    y30: boolean;
+    dailyAvg?: boolean;
+    currentYear?: boolean;
+  };
   onRangeSelect: (startDoy: number, endDoy: number) => void;
 }
 
@@ -144,6 +150,18 @@ export function SeasonalityChart({
               },
             }
           : {}),
+      });
+    }
+
+    if (visibleHorizons.dailyAvg) {
+      series.push({
+        name: "Daily Average",
+        type: "line",
+        data: curves.map((c) => c.daily_avg),
+        smooth: 0.2,
+        showSymbol: false,
+        lineStyle: { color: "#F59E0B", width: 2.1, type: "dotted" },
+        itemStyle: { color: "#F59E0B" },
       });
     }
 
