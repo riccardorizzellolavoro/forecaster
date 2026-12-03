@@ -1,23 +1,20 @@
 # Dependencies
 node_modules/
 frontend/node_modules/
-backend/.venv/
-.venv/
-venv/
 
-# Build & Runtime Caches
+# Build & Runtime Outputs
 frontend/.next/
 frontend/out/
-**/__pycache__/
-*.py[cod]
-.pytest_cache/
-.coverage
+src-tauri/target/
+dist-portable/
+data/*.db
+data/*.db-journal
+data/*.db-wal
 
 # Environment & Secrets
 .env
 .env.local
 .env.*.local
-frontend/.env.local
 
 # Logs & OS files
 *.log

@@ -2,7 +2,7 @@
 
 import React, { useMemo } from "react";
 import type { EChartsOption } from "echarts";
-import type { CotPoint } from "@/lib/types";
+import type { CotPoint } from "@/lib/quant/cot";
 import { EChartWrapper } from "./EChartWrapper";
 
 interface CotPositioningChartProps {

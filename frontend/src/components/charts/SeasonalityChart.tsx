@@ -2,7 +2,7 @@
 
 import React, { useCallback, useMemo, useRef } from "react";
 import type { ECharts, EChartsOption } from "echarts";
-import type { SeasonalPoint } from "@/lib/types";
+import type { SeasonalPoint } from "@/lib/quant/seasonality";
 import { EChartWrapper } from "./EChartWrapper";
 
 interface SeasonalityChartProps {

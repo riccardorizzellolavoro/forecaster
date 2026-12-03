@@ -1,15 +1,20 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { FileText, Send, ShieldAlert, ShieldCheck, Sparkles, X } from "lucide-react";
-import { api } from "@/lib/api";
-import type { FilingParagraph, RagQueryResponse } from "@/lib/types";
+import { FileText, Send, Settings, ShieldAlert, ShieldCheck, Sparkles, X } from "lucide-react";
+import {
+  askLocalOrByokAnalyst,
+  getIndexedFilingsForSymbol,
+  type AnalystResponse,
+  type LocalFilingParagraph,
+} from "@/lib/ai/analyst";
+import type { AppSettings } from "@/lib/db";
 
 interface AiAnalystDrawerProps {
-  ticker: string;
+  symbol: string;
   open: boolean;
-  pendingPrompt: string | null;
-  onConsumedPrompt: () => void;
+  settings: AppSettings;
+  onOpenSettings: () => void;
   onClose: () => void;
 }
 
@@ -22,95 +27,29 @@ const PROMPT_CHIPS = [
 interface HistoryItem {
   id: string;
   question: string;
-  response: RagQueryResponse;
+  response: AnalystResponse;
 }
 
 export function AiAnalystDrawer({
-  ticker,
+  symbol,
   open,
-  pendingPrompt,
-  onConsumedPrompt,
+  settings,
+  onOpenSettings,
   onClose,
 }: AiAnalystDrawerProps) {
-  const [filings, setFilings] = useState<FilingParagraph[]>([]);
+  const [filings, setFilings] = useState<LocalFilingParagraph[]>([]);
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
   const [history, setHistory] = useState<HistoryItem[]>([]);
-  const [highlightedParagraphId, setHighlightedParagraphId] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const paragraphRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
-    let cancelled = false;
+    setFilings(getIndexedFilingsForSymbol(symbol));
     setHistory([]);
-    setHighlightedParagraphId(null);
+    setHighlightedId(null);
+  }, [symbol]);
 
-    api
-      .getFilings(ticker)
-      .then((docs) => {
-        if (!cancelled) setFilings(docs);
-      })
-      .catch(() => {
-        if (!cancelled) setFilings([]);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [ticker]);
-
-  const handleAsk = useCallback(
-    async (promptText: string) => {
-      const q = promptText.trim();
-      if (!q || asking) return;
-      setAsking(true);
-      setQuestion("");
-      try {
-        const res = await api.queryAnalyst(ticker, q);
-        setHistory((prev) => [
-          ...prev,
-          { id: `${Date.now()}-${Math.random()}`, question: q, response: res },
-        ]);
-        if (res.citations.length > 0) {
-          setHighlightedParagraphId(res.citations[0].paragraph_id);
-        } else {
-          setHighlightedParagraphId(null);
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Query failed";
-        setHistory((prev) => [
-          ...prev,
-          {
-            id: `${Date.now()}-err`,
-            question: q,
-            response: {
-              ticker,
-              question: q,
-              grounded: true,
-              not_disclosed: true,
-              answer_markdown: `Error querying filings: ${msg}`,
-              claims: [],
-              citations: [],
-              retrieved_paragraphs: [],
-              system_guardrail: "",
-            },
-          },
-        ]);
-      } finally {
-        setAsking(false);
-      }
-    },
-    [ticker, asking]
-  );
-
-  // Dispatch any prompt triggered from the Filings & AI tab
-  useEffect(() => {
-    if (open && pendingPrompt) {
-      handleAsk(pendingPrompt);
-      onConsumedPrompt();
-    }
-  }, [open, pendingPrompt, handleAsk, onConsumedPrompt]);
-
-  // Escape closes the slide-over drawer
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -120,16 +59,47 @@ export function AiAnalystDrawer({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
-  const handleCitationClick = (citationTag: string) => {
-    const match = filings.find((p) => p.citation_tag === citationTag);
+  const handleAsk = useCallback(
+    async (promptText: string) => {
+      const q = promptText.trim();
+      if (!q || asking) return;
+      setAsking(true);
+      setQuestion("");
+      try {
+        const res = await askLocalOrByokAnalyst(symbol, q, settings);
+        setHistory((prev) => [
+          ...prev,
+          { id: `${Date.now()}-${Math.random()}`, question: q, response: res },
+        ]);
+        const firstTag = res.claims[0]?.citations[0];
+        if (firstTag) {
+          const match = filings.find((f) => f.citationTag === firstTag);
+          if (match) setHighlightedId(match.id);
+        }
+      } finally {
+        setAsking(false);
+      }
+    },
+    [symbol, settings, asking, filings]
+  );
+
+  const handleCitationClick = (tag: string) => {
+    const match = filings.find((f) => f.citationTag === tag);
     if (!match) return;
-    setHighlightedParagraphId(match.id);
+    setHighlightedId(match.id);
     setTimeout(() => {
       paragraphRefs.current[match.id]?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }, 60);
+    }, 50);
   };
 
   if (!open) return null;
+
+  const providerLabel =
+    settings.aiProvider === "ollama"
+      ? `Ollama · ${settings.ollamaModel}`
+      : settings.aiProvider === "openai"
+      ? `BYOK · ${settings.openaiModel}`
+      : "Offline Citation-Locked RAG";
 
   return (
     <div
@@ -145,27 +115,37 @@ export function AiAnalystDrawer({
         className="w-full sm:w-[400px] h-full bg-[#12161F] border-l border-white/[0.08] flex flex-col shadow-2xl"
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[#3B82F6] shrink-0" />
               <h2 className="text-sm font-semibold text-white truncate">
-                AI Analyst · <span className="font-mono-num">{ticker}</span>
+                AI Analyst · <span className="font-mono-num">{symbol}</span>
               </h2>
             </div>
             <p className="mt-0.5 text-xs text-slate-400 flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
-              Citation-locked to Q1–Q4 &apos;26 &amp; SEC filings
+              {providerLabel}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close AI Analyst"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title="Configure Ollama / BYOK API Key"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close AI Analyst"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Prompt Chips */}
@@ -177,23 +157,23 @@ export function AiAnalystDrawer({
               disabled={asking}
               onClick={() => handleAsk(chip.query)}
               data-testid={`rag-chip-${chip.label.toLowerCase().replace(/\s+/g, "-")}`}
-              className="rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-slate-200 transition cursor-pointer disabled:opacity-50"
+              className="rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-slate-200 transition cursor-pointer"
             >
               {chip.label}
             </button>
           ))}
         </div>
 
-        {/* Conversation Feed */}
+        {/* Chat History */}
         <div className="flex-1 overflow-y-auto terminal-scroll px-5 py-4 space-y-5">
           {history.length === 0 ? (
-            <div className="py-6 space-y-2">
+            <div className="py-5 space-y-2">
               <p className="text-sm font-medium text-slate-200">
-                Ask anything disclosed in {ticker}&apos;s filings.
+                100% Local &amp; BYOK Research Assistant
               </p>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Every claim carries a clickable citation tag. Absent metrics strictly return{" "}
-                <span className="text-slate-200">&ldquo;Not disclosed in indexed filings.&rdquo;</span>
+                Runs offline with strict citations out of the box, or connect local Ollama
+                (`localhost:11434`) or your own API key in Settings.
               </p>
             </div>
           ) : (
@@ -204,9 +184,9 @@ export function AiAnalystDrawer({
                     {item.question}
                   </div>
                 </div>
-
                 <div data-testid="rag-answer-card" className="space-y-3">
-                  {item.response.not_disclosed ? (
+                  <div className="text-[10px] text-slate-500">{item.response.providerUsed}</div>
+                  {item.response.notDisclosed ? (
                     <div
                       data-testid="rag-not-disclosed"
                       className="flex items-start gap-2.5 text-xs text-slate-300 border-l-2 border-[#F43F5E] pl-3 py-1"
@@ -217,18 +197,18 @@ export function AiAnalystDrawer({
                           Not disclosed in indexed filings.
                         </div>
                         <p className="text-slate-400 mt-0.5">
-                          No matching figure exists in {ticker}&apos;s indexed documents.
+                          No verified match found in {symbol}&apos;s local index.
                         </p>
                       </div>
                     </div>
                   ) : (
-                    <div className="space-y-3">
-                      {item.response.claims.map((claim, idx) => (
-                        <div
-                          key={idx}
-                          className="text-xs text-slate-300 leading-relaxed border-l-2 border-white/15 pl-3 space-y-1.5"
-                        >
-                          <p>{claim.text.replace(/\*\*/g, "")}</p>
+                    item.response.claims.map((claim, idx) => (
+                      <div
+                        key={idx}
+                        className="text-xs text-slate-300 leading-relaxed border-l-2 border-white/15 pl-3 space-y-1.5"
+                      >
+                        <p>{claim.text}</p>
+                        {claim.citations.length > 0 && (
                           <div className="flex flex-wrap gap-1.5">
                             {claim.citations.map((tag) => (
                               <button
@@ -242,47 +222,37 @@ export function AiAnalystDrawer({
                               </button>
                             ))}
                           </div>
-                        </div>
-                      ))}
-                    </div>
+                        )}
+                      </div>
+                    ))
                   )}
                 </div>
               </div>
             ))
           )}
-
-          {asking && (
-            <div className="text-xs text-slate-400 flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#3B82F6] animate-pulse" />
-              Checking indexed filings...
-            </div>
-          )}
         </div>
 
-        {/* Highlighted Source Paragraph Viewer */}
-        <div className="h-[210px] shrink-0 border-t border-white/[0.08] bg-[#0B0E14] flex flex-col">
-          <div className="px-5 py-2.5 border-b border-white/[0.06] flex items-center justify-between text-[11px] font-medium text-slate-400">
+        {/* Highlighted Source Excerpts */}
+        <div className="h-[200px] shrink-0 border-t border-white/[0.08] bg-[#0B0E14] flex flex-col">
+          <div className="px-5 py-2 border-b border-white/[0.06] flex items-center justify-between text-[11px] text-slate-400">
             <span className="flex items-center gap-1.5">
               <FileText className="w-3.5 h-3.5 text-slate-500" />
-              Source Excerpts ({filings.length})
+              Indexed Excerpts ({filings.length})
             </span>
-            {highlightedParagraphId && (
-              <span className="text-[#10B981]">Citation Highlighted</span>
-            )}
+            {highlightedId && <span className="text-[#10B981]">Highlighted</span>}
           </div>
           <div
             data-testid="rag-source-viewer"
             className="flex-1 overflow-y-auto terminal-scroll px-4 py-3 space-y-2.5"
           >
             {filings.map((para) => {
-              const isHighlighted = para.id === highlightedParagraphId;
+              const isHighlighted = para.id === highlightedId;
               return (
                 <div
                   key={para.id}
                   ref={(el) => {
                     paragraphRefs.current[para.id] = el;
                   }}
-                  data-paragraph-id={para.id}
                   data-highlighted={isHighlighted ? "true" : "false"}
                   className={`rounded-lg p-3 transition-all ${
                     isHighlighted
@@ -292,7 +262,7 @@ export function AiAnalystDrawer({
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
                     <span className="font-mono-num font-medium text-[#3B82F6]">
-                      {para.citation_tag}
+                      {para.citationTag}
                     </span>
                     <span className="text-slate-500 truncate">{para.speaker}</span>
                   </div>
@@ -315,7 +285,7 @@ export function AiAnalystDrawer({
             type="text"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder={`Ask about ${ticker} filings...`}
+            placeholder={`Ask about ${symbol}...`}
             data-testid="rag-question-input"
             className="flex-1 rounded-lg bg-[#0B0E14] border border-white/[0.08] px-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
           />

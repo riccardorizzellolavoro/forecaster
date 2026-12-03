@@ -1,35 +1,31 @@
-# Forecaster Terminal — Full-Stack Financial Intelligence SaaS & Funnel
+# Forecaster Terminal — Portable Zero-Auth Multi-Asset App
 
-A full-stack financial research terminal and high-conversion event funnel inspired by **Forecaster.biz**. Combines deterministic multi-model valuation, 30-year detrended seasonality, CFTC Commitment of Traders (COT) & SEC Form 4 / US Congress smart-money tracking, and a zero-hallucination citation-locked AI financial analyst.
+A standalone, portable financial research desktop application with zero login walls, zero subscriptions, zero cloud databases, and universal live **TradingView Advanced Charts** across Stocks, ETFs, Indices, Bonds & Yields, Forex, Crypto, and Futures/Commodities.
 
-## Architecture
+## Key Capabilities
+- **Direct Launch:** Boots directly into the calm `#0B0E14` / `#12161F` TradingView multi-asset workspace with zero auth screens or marketing funnels.
+- **Universal TradingView Charts:** Official TradingView Advanced Real-Time Chart (`autosize`, dark theme, 100+ indicators, drawing tools, symbol comparison) + **1 / 2 / 4 Multi-Chart Grid** layout toggle.
+- **6 Market Categories + Any Custom Symbol (`Cmd+K`):** Pre-populated Stocks/ETFs, Indices, Bonds & Yields (`TVC:US10Y`, `EUREX:FGBL1!`, `CBOT:ZB1!`), Forex, Crypto, and Futures/Commodities—plus instant free-text loading for any unlisted TradingView symbol (e.g. `MIL:UCG`, `CME:6E1!`).
+- **Contextual Progressive-Disclosure Tabs:**
+  - `Chart`: Full-width TradingView Advanced Chart (1 / 2 / 4 layouts) + per-symbol SQLite notes.
+  - `Technicals & Fundamentals`: TradingView Technical Analysis Gauge, Symbol Profile, Financials, and local **Fair Value Calculator** (DCF, EVA, Peter Lynch, Piotroski F-Score, Altman Z, Beneish M—auto-hidden for non-equities).
+  - `Seasonality & COT`: Local 10/20/30-year detrended seasonality drag-window backtester + CFTC Commitment of Traders positioning with one-click CFTC.gov / CSV refresh.
+  - `Market Pulse`: TradingView Global Market Overview, Stock/Crypto Heatmap, and Economic Calendar.
+- **Portable SQLite Persistence (`./data/forecaster.db`):** Stores watchlists, custom unlisted symbols, grid layout preferences, per-symbol research notes, valuation overrides, and cached COT datasets locally next to the app binary.
+- **Optional BYOK / Local Ollama AI Drawer (`Cmd+J`):** Works offline with citation-locked local filings out of the box, or connect local Ollama (`http://localhost:11434`) or your own OpenAI-compatible API key inside Settings.
 
-- **Frontend (`frontend/`)**: Next.js 15 (App Router, TypeScript, Tailwind CSS v4, Lucide Icons), TradingView `lightweight-charts` v5 for OHLC/Volume candlesticks, and `echarts` for valuation gauges, 10Y/20Y/30Y detrended seasonality curves with drag-to-select brush windows, and COT positioning overlays.
-- **Backend & Quant Engine (`backend/`)**: FastAPI (Python 3.12+) powered by `pandas`, `numpy`, and `pydantic` with deterministic unit-tested financial engines (`DCF`, `EVA`, `Peter Lynch`, `Piotroski F-Score`, `Altman Z-Score`, `Beneish M-Score`, 30Y detrended seasonality, COT 52-week percentiles, Multi-Asset Screener, and strict citation-locked RAG).
-- **Database Schema (`database/schema.sql` & `docker-compose.yml`)**: PostgreSQL 16 with `TimescaleDB` hypertables (`ohlcv_daily`, `cot_reports`) and `pgvector` HNSW indexes (`filing_chunks`).
-- **Zero-Key Immediate Boot + Live Adapters**: Works immediately out-of-the-box for `AAPL`, `NVDA`, `MSFT`, `EURUSD`, `BTCUSD`, `GC=F` (plus `GOOGL`, `AMZN`, `META`, `AMD`, `JPM`, `AVGO`, `ES=F`, `CL=F`) while exposing clean production adapters for **EODHD / FMP**, **SEC EDGAR**, **CFTC.gov**, **Stripe** (7-day no-CC trial & monthly/annual checkout), and **Auth.js / Clerk**.
+## Portable Build & Run
 
-## Quick Start
-
-### 1. Run Backend Quant Engine (Port 8000)
 ```bash
-npm run dev:backend
+# Run local unit tests
+npm run test:quant
+
+# Build standalone portable app (static export + ./data/forecaster.db + Tauri v2 binary when Cargo is installed)
+npm run build:portable
+
+# Launch the portable build
+npm run start:portable
 ```
 
-### 2. Run Quant & RAG Unit Tests
-```bash
-npm run test:backend
-```
-
-### 3. Run Frontend Web App (Port 3000)
-```bash
-npm run dev:frontend
-```
-
-Open:
-- Landing Page & Event Funnel: `http://localhost:3000`
-- Financial Terminal Workspace: `http://localhost:3000/terminal`
-- Deterministic Valuation Engine: `http://localhost:3000/terminal/valuation/AAPL`
-- 30Y Detrended Seasonality: `http://localhost:3000/terminal/seasonality/AAPL`
-- Smart Money (CFTC COT & Insiders): `http://localhost:3000/terminal/smart-money`
-- Multi-Asset Screener: `http://localhost:3000/terminal/screener`
+### Native Tauri v2 Desktop Executable (`.exe` / `.AppImage` / `.app`)
+The complete Tauri v2 crate lives in `src-tauri/` configured with `tauri-plugin-sql` (SQLite) resolving `./data/forecaster.db` relative to `std::env::current_exe()`. On any machine with Rust/Cargo installed, `npm run build:portable` compiles and copies the standalone portable executable into `dist-portable/`.

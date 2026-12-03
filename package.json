@@ -1,12 +1,15 @@
 {
-  "name": "forecaster-terminal-monorepo",
-  "version": "1.0.0",
+  "name": "forecaster-terminal-portable",
+  "version": "3.0.0",
   "private": true,
-  "description": "Forecaster Terminal — Full-Stack Financial Intelligence SaaS & Event Funnel",
+  "description": "Forecaster Terminal — Portable Zero-Auth Multi-Asset Research App with TradingView & Local SQLite",
   "scripts": {
-    "dev:frontend": "npm --prefix frontend run dev",
-    "build:frontend": "npm --prefix frontend run build",
-    "dev:backend": "backend\\.venv\\Scripts\\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --reload",
-    "test:backend": "backend\\.venv\\Scripts\\python.exe -m pytest backend/tests -v"
+    "dev": "npm --prefix frontend run dev",
+    "build:web": "npm --prefix frontend run build",
+    "build:portable": "node scripts/build-portable.mjs",
+    "start:portable": "node dist-portable/forecaster-portable.mjs",
+    "test:quant": "node --test scripts/test-quant.mjs",
+    "tauri:dev": "npx --prefix frontend tauri dev",
+    "tauri:build": "npx --prefix frontend tauri build --no-bundle"
   }
 }
