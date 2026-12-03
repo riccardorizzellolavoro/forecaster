@@ -1,0 +1,12 @@
+{
+  "name": "forecaster-terminal-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Forecaster Terminal — Full-Stack Financial Intelligence SaaS & Event Funnel",
+  "scripts": {
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:frontend": "npm --prefix frontend run build",
+    "dev:backend": "backend\\.venv\\Scripts\\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --reload",
+    "test:backend": "backend\\.venv\\Scripts\\python.exe -m pytest backend/tests -v"
+  }
+}
