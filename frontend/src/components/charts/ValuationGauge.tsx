@@ -30,7 +30,7 @@ export function ValuationGauge({
         ? "#10B981"
         : mispricingPct < -5
         ? "#F43F5E"
-        : "#F59E0B";
+        : "#94A3B8";
 
     return {
       backgroundColor: "transparent",
@@ -41,39 +41,35 @@ export function ValuationGauge({
           endAngle: -25,
           min: -50,
           max: 60,
-          center: ["50%", "64%"],
-          radius: "82%",
+          center: ["50%", "62%"],
+          radius: "84%",
           axisLine: {
             lineStyle: {
-              width: 14,
+              width: 12,
               color: [
-                [0.41, "#F43F5E"], // -50% to -5% Overvalued
-                [0.50, "#F59E0B"], // -5% to +5% Fair
-                [1.0, "#10B981"],  // +5% to +60% Undervalued
+                [0.41, "#F43F5E"],
+                [0.5, "#475569"],
+                [1.0, "#10B981"],
               ],
             },
           },
           pointer: {
             icon: "path://M12.8,0.7l12,40.1H0.7L12.8,0.7z",
-            length: "54%",
-            width: 9,
-            offsetCenter: [0, "-18%"],
+            length: "52%",
+            width: 8,
+            offsetCenter: [0, "-16%"],
             itemStyle: { color: "#E2E8F0" },
           },
-          axisTick: {
-            distance: -18,
-            length: 4,
-            lineStyle: { color: "#334155", width: 1 },
-          },
+          axisTick: { show: false },
           splitLine: {
-            distance: -20,
-            length: 8,
-            lineStyle: { color: "#475569", width: 1.5 },
+            distance: -16,
+            length: 6,
+            lineStyle: { color: "rgba(255,255,255,0.18)", width: 1 },
           },
           axisLabel: {
-            color: "#94A3B8",
-            distance: -28,
-            fontSize: 9,
+            color: "#64748B",
+            distance: -24,
+            fontSize: 10,
             formatter: (v: number) => {
               if (v === -50) return "-50%";
               if (v === 0) return "Fair";
@@ -82,20 +78,20 @@ export function ValuationGauge({
             },
           },
           title: {
-            offsetCenter: [0, "18%"],
-            fontSize: 12,
-            fontWeight: 700,
+            offsetCenter: [0, "20%"],
+            fontSize: 11,
+            fontWeight: 600,
             color: labelColor,
           },
           detail: {
             valueAnimation: true,
             offsetCenter: [0, "-2%"],
-            fontSize: 26,
-            fontWeight: 800,
+            fontSize: 24,
+            fontWeight: 600,
             fontFamily: "JetBrains Mono, monospace",
-            color: "#FFFFFF",
+            color: "#F8FAFC",
             formatter: () => {
-              if (mispricingPct === null) return "N/A";
+              if (mispricingPct === null) return "—";
               const sign = mispricingPct > 0 ? "+" : "";
               return `${sign}${mispricingPct.toFixed(1)}%`;
             },
@@ -103,10 +99,7 @@ export function ValuationGauge({
           data: [
             {
               value: clampedValue,
-              name:
-                mispricingPct === null
-                  ? "Select ≥ 1 Model"
-                  : verdict.toUpperCase(),
+              name: mispricingPct === null ? "Select a model" : verdict,
             },
           ],
         },
@@ -116,22 +109,22 @@ export function ValuationGauge({
 
   return (
     <div className="flex flex-col items-center">
-      <div className="w-full h-[225px]" data-testid="valuation-gauge">
+      <div className="w-full h-[200px]" data-testid="valuation-gauge">
         <EChartWrapper option={option} />
       </div>
-      <div className="w-full grid grid-cols-2 gap-3 -mt-2">
-        <div className="rounded-xl bg-[#0B111E] border border-slate-800 px-3.5 py-2.5 text-center">
-          <div className="text-[11px] text-slate-400">Composite Fair Value</div>
+      <div className="w-full flex items-center justify-between pt-3 border-t border-white/[0.08] text-sm">
+        <div>
+          <span className="text-slate-400">Composite Fair Value</span>
           <div
-            data-testid="composite-fair-value"
-            className="font-mono-num text-lg font-extrabold text-white mt-0.5"
+            data-testid="drawer-fair-value"
+            className="text-lg font-semibold tabular-nums text-white mt-0.5"
           >
             {fairValue !== null ? `$${fairValue.toFixed(2)}` : "—"}
           </div>
         </div>
-        <div className="rounded-xl bg-[#0B111E] border border-slate-800 px-3.5 py-2.5 text-center">
-          <div className="text-[11px] text-slate-400">Market Price</div>
-          <div className="font-mono-num text-lg font-extrabold text-[#7CB5F5] mt-0.5">
+        <div className="text-right">
+          <span className="text-slate-400">Market Price</span>
+          <div className="text-lg font-semibold tabular-nums text-slate-300 mt-0.5">
             ${currentPrice.toFixed(2)}
           </div>
         </div>

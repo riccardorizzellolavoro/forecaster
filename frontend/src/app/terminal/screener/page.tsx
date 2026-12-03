@@ -1,21 +1,41 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import Link from "next/link";
-import { ArrowUpDown, Filter, RotateCcw, Sparkles } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { RotateCcw, SlidersHorizontal, X } from "lucide-react";
 import { api } from "@/lib/api";
-import type { ScreenerResponse } from "@/lib/types";
-import { formatCompactUsd, formatPrice, formatSignedPct } from "@/lib/utils";
+import type { ScreenerResponse, ScreenerRow } from "@/lib/types";
+import { formatPrice, formatSignedPct } from "@/lib/utils";
+
+type PresetId = "undervalued_quality" | "strong_seasonality" | "insider_buying" | null;
+
+function deriveSmartMoneyPill(row: ScreenerRow): { label: string; tone: "emerald" | "rose" | "neutral" } {
+  if (row.recent_insider_buys_90d >= 2) {
+    return { label: "Bullish Insider Cluster", tone: "emerald" };
+  }
+  if (row.recent_insider_buys_90d === 1) {
+    return { label: "Insider Buying", tone: "emerald" };
+  }
+  if (row.cot_signal === "Bullish Extreme") {
+    return { label: "Bullish COT Extreme", tone: "emerald" };
+  }
+  if (row.cot_signal === "Bearish Extreme") {
+    return { label: "Crowded Speculators", tone: "rose" };
+  }
+  return { label: "Neutral COT", tone: "neutral" };
+}
 
 export default function ScreenerPage() {
+  const router = useRouter();
+  const [activePreset, setActivePreset] = useState<PresetId>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+
   const [minUpside, setMinUpside] = useState<string>("");
   const [minPiotroski, setMinPiotroski] = useState<string>("");
   const [minSeasonalWr, setMinSeasonalWr] = useState<string>("");
   const [onlyInsiderBuys, setOnlyInsiderBuys] = useState<boolean>(false);
   const [assetClass, setAssetClass] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
-  const [sortBy, setSortBy] = useState<string>("upside_pct");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
 
   const [data, setData] = useState<ScreenerResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -31,8 +51,8 @@ export default function ScreenerPage() {
         only_insider_buys: onlyInsiderBuys,
         asset_class: assetClass,
         search,
-        sort_by: sortBy,
-        sort_dir: sortDir,
+        sort_by: "upside_pct",
+        sort_dir: "desc",
       })
       .then((res) => {
         if (!cancelled) setData(res);
@@ -41,21 +61,13 @@ export default function ScreenerPage() {
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
-
     return () => {
       cancelled = true;
     };
-  }, [minUpside, minPiotroski, minSeasonalWr, onlyInsiderBuys, assetClass, search, sortBy, sortDir]);
+  }, [minUpside, minPiotroski, minSeasonalWr, onlyInsiderBuys, assetClass, search]);
 
-  const applyHighConvictionPreset = () => {
-    setMinUpside("20");
-    setMinPiotroski("7");
-    setMinSeasonalWr("75");
-    setOnlyInsiderBuys(true);
-    setAssetClass("equity");
-  };
-
-  const resetFilters = () => {
+  const clearAll = () => {
+    setActivePreset(null);
     setMinUpside("");
     setMinPiotroski("");
     setMinSeasonalWr("");
@@ -64,301 +76,321 @@ export default function ScreenerPage() {
     setSearch("");
   };
 
-  const toggleSort = (col: string) => {
-    if (sortBy === col) {
-      setSortDir((d) => (d === "desc" ? "asc" : "desc"));
-    } else {
-      setSortBy(col);
-      setSortDir("desc");
+  const togglePreset = (preset: Exclude<PresetId, null>) => {
+    if (activePreset === preset) {
+      clearAll();
+      return;
+    }
+    setActivePreset(preset);
+    setSearch("");
+    if (preset === "undervalued_quality") {
+      setMinUpside("20");
+      setMinPiotroski("7");
+      setMinSeasonalWr("");
+      setOnlyInsiderBuys(false);
+      setAssetClass("equity");
+    } else if (preset === "strong_seasonality") {
+      setMinUpside("");
+      setMinPiotroski("");
+      setMinSeasonalWr("75");
+      setOnlyInsiderBuys(false);
+      setAssetClass("all");
+    } else if (preset === "insider_buying") {
+      setMinUpside("");
+      setMinPiotroski("");
+      setMinSeasonalWr("");
+      setOnlyInsiderBuys(true);
+      setAssetClass("equity");
     }
   };
 
+  const presets: Array<{ id: Exclude<PresetId, null>; label: string }> = [
+    { id: "undervalued_quality", label: "Undervalued + High Quality" },
+    { id: "strong_seasonality", label: "Strong Upcoming Seasonality (>75% Win Rate)" },
+    { id: "insider_buying", label: "Recent Insider Buying" },
+  ];
+
+  const hasCustomFilters =
+    minUpside !== "" ||
+    minPiotroski !== "" ||
+    minSeasonalWr !== "" ||
+    onlyInsiderBuys ||
+    assetClass !== "all" ||
+    search !== "";
+
   return (
-    <div className="space-y-6 max-w-[1440px] mx-auto">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-6">
+      {/* Calm Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-            Multi-Asset Quantitative Screener
-          </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Server-side filtering across Fair Value upside, Piotroski F-Score, upcoming 30-day seasonal win rate, and SEC Form 4 insider buying
+          <h1 className="text-2xl font-semibold tracking-tight text-white">Discover</h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Select a preset to surface undervalued, seasonally favored, or insider-backed ideas.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          {hasCustomFilters && (
+            <button
+              type="button"
+              onClick={clearAll}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] px-3 py-2 text-xs font-medium text-slate-300 transition cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={applyHighConvictionPreset}
-            data-testid="screener-preset-btn"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#5C9CE6] hover:bg-[#498AD8] px-4 py-2 text-xs font-bold text-white shadow transition cursor-pointer"
+            onClick={() => setFiltersOpen((v) => !v)}
+            data-testid="screener-filters-toggle"
+            className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition cursor-pointer ${
+              filtersOpen
+                ? "bg-white/10 border-white/20 text-white"
+                : "bg-[#12161F] border-white/[0.08] text-slate-300 hover:text-white"
+            }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            Quant Alpha Preset (&gt;20% Upside • Pio ≥7 • 30D &gt;75% • Insider Buys)
-          </button>
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F1624] hover:bg-slate-800 border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-300 transition cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            Filters
           </button>
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className="rounded-2xl bg-[#0F1624] border border-slate-800 p-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 items-end">
-        <div>
-          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-            Search Asset
-          </label>
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="AAPL, Semis, Gold..."
-            className="w-full rounded-lg bg-[#090D16] border border-slate-700 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#5C9CE6]"
-          />
-        </div>
-
-        <div>
-          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-            Asset Class
-          </label>
-          <select
-            value={assetClass}
-            onChange={(e) => setAssetClass(e.target.value)}
-            className="w-full rounded-lg bg-[#090D16] border border-slate-700 px-3 py-2 text-xs text-white focus:outline-none focus:border-[#5C9CE6]"
-          >
-            <option value="all">All Multi-Asset</option>
-            <option value="equity">Equities</option>
-            <option value="forex">Forex</option>
-            <option value="crypto">Crypto</option>
-            <option value="commodity">Commodities</option>
-            <option value="index">Indices</option>
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-            Min Fair Value Upside (%)
-          </label>
-          <input
-            type="number"
-            value={minUpside}
-            onChange={(e) => setMinUpside(e.target.value)}
-            placeholder="e.g. 20"
-            className="w-full rounded-lg bg-[#090D16] border border-slate-700 px-3 py-2 font-mono-num text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#5C9CE6]"
-          />
-        </div>
-
-        <div>
-          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-            Min Piotroski F-Score
-          </label>
-          <input
-            type="number"
-            min={0}
-            max={9}
-            value={minPiotroski}
-            onChange={(e) => setMinPiotroski(e.target.value)}
-            placeholder="e.g. 7"
-            className="w-full rounded-lg bg-[#090D16] border border-slate-700 px-3 py-2 font-mono-num text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#5C9CE6]"
-          />
-        </div>
-
-        <div>
-          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-            Min 30D Seasonal Win (%)
-          </label>
-          <input
-            type="number"
-            min={0}
-            max={100}
-            value={minSeasonalWr}
-            onChange={(e) => setMinSeasonalWr(e.target.value)}
-            placeholder="e.g. 75"
-            className="w-full rounded-lg bg-[#090D16] border border-slate-700 px-3 py-2 font-mono-num text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#5C9CE6]"
-          />
-        </div>
-
-        <label className="flex items-center gap-2 rounded-lg bg-[#090D16] border border-slate-700 px-3 py-2 cursor-pointer min-h-[36px]">
-          <input
-            type="checkbox"
-            checked={onlyInsiderBuys}
-            onChange={(e) => setOnlyInsiderBuys(e.target.checked)}
-            className="accent-[#5C9CE6] shrink-0"
-          />
-          <span className="text-xs font-bold text-slate-200 whitespace-nowrap">Recent Insider Buys Only</span>
-        </label>
+      {/* 3 One-Click Preset Pills */}
+      <div className="flex flex-wrap items-center gap-2.5">
+        {presets.map((p) => {
+          const active = activePreset === p.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => togglePreset(p.id)}
+              data-testid={`preset-${p.id}`}
+              className={`rounded-full px-4 py-2 text-xs font-medium transition cursor-pointer ${
+                active
+                  ? "bg-[#3B82F6] text-white"
+                  : "bg-[#12161F] border border-white/[0.08] text-slate-300 hover:text-white hover:border-white/20"
+              }`}
+            >
+              {p.label}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Results Table */}
-      <div className="rounded-2xl bg-[#0F1624] border border-slate-800 overflow-hidden">
-        <div className="px-5 py-3 border-b border-slate-800 flex items-center justify-between">
-          <span className="text-xs font-bold text-slate-300 flex items-center gap-2">
-            <Filter className="w-3.5 h-3.5 text-[#5C9CE6]" />
-            Showing <span className="font-mono-num text-white">{data?.total ?? 0}</span> matching instruments
+      {/* Progressive-Disclosure Filters Panel (Hidden by Default) */}
+      {filtersOpen && (
+        <div
+          data-testid="screener-filters-panel"
+          className="rounded-xl bg-[#12161F] border border-white/[0.08] p-6 space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-300">Custom Filter Parameters</span>
+            <button
+              type="button"
+              onClick={() => setFiltersOpen(false)}
+              aria-label="Close filters"
+              className="text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1.5">Search</label>
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => {
+                  setActivePreset(null);
+                  setSearch(e.target.value);
+                }}
+                placeholder="Ticker or sector..."
+                className="w-full rounded-lg bg-[#0B0E14] border border-white/[0.08] px-3 py-2 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-[#3B82F6]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1.5">Asset Class</label>
+              <select
+                value={assetClass}
+                onChange={(e) => {
+                  setActivePreset(null);
+                  setAssetClass(e.target.value);
+                }}
+                className="w-full rounded-lg bg-[#0B0E14] border border-white/[0.08] px-3 py-2 text-xs text-white focus:outline-none focus:border-[#3B82F6]"
+              >
+                <option value="all">All Assets</option>
+                <option value="equity">Equities</option>
+                <option value="forex">Forex</option>
+                <option value="crypto">Crypto</option>
+                <option value="commodity">Commodities</option>
+                <option value="index">Indices</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1.5">Min Fair Value Upside (%)</label>
+              <input
+                type="number"
+                value={minUpside}
+                onChange={(e) => {
+                  setActivePreset(null);
+                  setMinUpside(e.target.value);
+                }}
+                placeholder="20"
+                className="w-full rounded-lg bg-[#0B0E14] border border-white/[0.08] px-3 py-2 font-mono-num text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-[#3B82F6]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1.5">Min Piotroski F-Score</label>
+              <input
+                type="number"
+                min={0}
+                max={9}
+                value={minPiotroski}
+                onChange={(e) => {
+                  setActivePreset(null);
+                  setMinPiotroski(e.target.value);
+                }}
+                placeholder="7"
+                className="w-full rounded-lg bg-[#0B0E14] border border-white/[0.08] px-3 py-2 font-mono-num text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-[#3B82F6]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1.5">Min 30D Win Rate (%)</label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={minSeasonalWr}
+                onChange={(e) => {
+                  setActivePreset(null);
+                  setMinSeasonalWr(e.target.value);
+                }}
+                placeholder="75"
+                className="w-full rounded-lg bg-[#0B0E14] border border-white/[0.08] px-3 py-2 font-mono-num text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-[#3B82F6]"
+              />
+            </div>
+
+            <div className="flex items-end">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 py-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={onlyInsiderBuys}
+                  onChange={(e) => {
+                    setActivePreset(null);
+                    setOnlyInsiderBuys(e.target.checked);
+                  }}
+                  className="accent-[#3B82F6]"
+                />
+                Recent Insider Buying Only
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clean 5-Column Results Table */}
+      <div className="rounded-xl bg-[#12161F] border border-white/[0.08] overflow-hidden">
+        <div className="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between text-xs text-slate-400">
+          <span>
+            <strong className="text-white font-semibold tabular-nums">{data?.total ?? 0}</strong>{" "}
+            matching assets
           </span>
-          {loading && <span className="text-[11px] text-[#7CB5F5]">Screening server-side...</span>}
+          {loading && <span>Updating...</span>}
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table data-testid="screener-table" className="w-full text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400 bg-[#0B111E]">
-                <th className="py-3 px-4">Asset</th>
-                <th className="py-3 px-3 text-right">
-                  <button type="button" onClick={() => toggleSort("price")} className="inline-flex items-center gap-1 hover:text-white cursor-pointer">
-                    Price <ArrowUpDown className="w-3 h-3" />
-                  </button>
-                </th>
-                <th className="py-3 px-3 text-right">Fair Value</th>
-                <th className="py-3 px-3 text-right">
-                  <button type="button" onClick={() => toggleSort("upside_pct")} className="inline-flex items-center gap-1 hover:text-white cursor-pointer">
-                    Upside % <ArrowUpDown className="w-3 h-3" />
-                  </button>
-                </th>
-                <th className="py-3 px-3 text-right">
-                  <button type="button" onClick={() => toggleSort("piotroski_score")} className="inline-flex items-center gap-1 hover:text-white cursor-pointer">
-                    Piotroski <ArrowUpDown className="w-3 h-3" />
-                  </button>
-                </th>
-                <th className="py-3 px-3 text-right">
-                  <button type="button" onClick={() => toggleSort("upcoming_30d_win_rate")} className="inline-flex items-center gap-1 hover:text-white cursor-pointer">
-                    Next 30D Win% <ArrowUpDown className="w-3 h-3" />
-                  </button>
-                </th>
-                <th className="py-3 px-3 text-right">
-                  <button type="button" onClick={() => toggleSort("recent_insider_buys_90d")} className="inline-flex items-center gap-1 hover:text-white cursor-pointer">
-                    Insider Buys <ArrowUpDown className="w-3 h-3" />
-                  </button>
-                </th>
-                <th className="py-3 px-3">COT Signal</th>
-                <th className="py-3 px-4 text-right">Actions</th>
+              <tr className="border-b border-white/[0.08] text-xs font-medium text-slate-400">
+                <th className="py-3.5 px-6">Ticker &amp; Name</th>
+                <th className="py-3.5 px-6 text-right">Price</th>
+                <th className="py-3.5 px-6 text-right">Fair Value Upside</th>
+                <th className="py-3.5 px-6 text-right">30D Seasonality</th>
+                <th className="py-3.5 px-6 text-right">Smart Money Signal</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {(data?.rows ?? []).map((row) => (
-                <tr key={row.ticker} className="hover:bg-slate-900/50 transition">
-                  <td className="py-3 px-4">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono-num font-extrabold text-white">{row.ticker}</span>
-                      <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
-                        {row.asset_class}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-400 truncate max-w-[180px]">
-                      {row.name}
-                    </div>
-                  </td>
-                  <td className="py-3 px-3 text-right font-mono-num">
-                    <div className="font-bold text-white">{formatPrice(row.price, row.asset_class)}</div>
-                    <div
-                      className={`text-[10px] ${
-                        row.change_1d_pct >= 0 ? "text-emerald-400" : "text-rose-400"
-                      }`}
-                    >
-                      {formatSignedPct(row.change_1d_pct)}
-                    </div>
-                  </td>
-                  <td className="py-3 px-3 text-right font-mono-num text-slate-200 font-semibold">
-                    {row.fair_value !== null ? `$${row.fair_value.toFixed(2)}` : "—"}
-                  </td>
-                  <td className="py-3 px-3 text-right font-mono-num font-extrabold">
-                    {row.upside_pct !== null ? (
-                      <span
-                        className={
-                          row.upside_pct >= 20
-                            ? "text-emerald-400"
-                            : row.upside_pct >= 0
-                            ? "text-[#7CB5F5]"
-                            : "text-rose-400"
-                        }
-                      >
-                        {formatSignedPct(row.upside_pct, 1)}
-                      </span>
-                    ) : (
-                      <span className="text-slate-500">—</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-3 text-right font-mono-num">
-                    {row.piotroski_score !== null ? (
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
-                          row.piotroski_score >= 7
-                            ? "bg-emerald-500/15 text-emerald-400"
-                            : "bg-amber-500/15 text-amber-300"
-                        }`}
-                      >
-                        {row.piotroski_score}/9
-                      </span>
-                    ) : (
-                      <span className="text-slate-500">—</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-3 text-right font-mono-num">
-                    <div
-                      className={`font-bold ${
-                        row.upcoming_30d_win_rate >= 75 ? "text-emerald-400" : "text-slate-200"
-                      }`}
-                    >
-                      {row.upcoming_30d_win_rate.toFixed(1)}%
-                    </div>
-                    <div className="text-[10px] text-slate-400">
-                      Avg {formatSignedPct(row.upcoming_30d_avg_return)}
-                    </div>
-                  </td>
-                  <td className="py-3 px-3 text-right font-mono-num">
-                    {row.recent_insider_buys_90d > 0 ? (
-                      <div>
-                        <span className="font-bold text-emerald-400">
-                          {row.recent_insider_buys_90d} buys
-                        </span>
-                        <div className="text-[10px] text-slate-400">
-                          {formatCompactUsd(row.recent_insider_buy_value_usd)}
-                        </div>
+            <tbody className="divide-y divide-white/[0.06]">
+              {(data?.rows ?? []).map((row) => {
+                const sm = deriveSmartMoneyPill(row);
+                return (
+                  <tr
+                    key={row.ticker}
+                    onClick={() => router.push(`/terminal/${encodeURIComponent(row.ticker)}`)}
+                    className="hover:bg-white/[0.03] transition-colors cursor-pointer"
+                  >
+                    <td className="py-4 px-6">
+                      <div className="font-mono-num font-semibold text-white">{row.ticker}</div>
+                      <div className="text-xs text-slate-400 mt-0.5">{row.name}</div>
+                    </td>
+
+                    <td className="py-4 px-6 text-right font-mono-num">
+                      <div className="font-medium text-white">
+                        {formatPrice(row.price, row.asset_class)}
                       </div>
-                    ) : (
-                      <span className="text-slate-500">0</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-3">
-                    {row.cot_signal ? (
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          row.cot_signal === "Bullish Extreme"
-                            ? "bg-emerald-500/15 text-emerald-400"
-                            : row.cot_signal === "Bearish Extreme"
-                            ? "bg-rose-500/15 text-rose-400"
-                            : "bg-slate-800 text-slate-400"
+                      <div
+                        className={`text-xs mt-0.5 ${
+                          row.change_1d_pct >= 0 ? "text-[#10B981]" : "text-[#F43F5E]"
                         }`}
                       >
-                        {row.cot_signal}
+                        {formatSignedPct(row.change_1d_pct)}
+                      </div>
+                    </td>
+
+                    <td className="py-4 px-6 text-right font-mono-num">
+                      {row.upside_pct !== null ? (
+                        <>
+                          <div
+                            className={`font-semibold ${
+                              row.upside_pct >= 0 ? "text-[#10B981]" : "text-[#F43F5E]"
+                            }`}
+                          >
+                            {formatSignedPct(row.upside_pct, 1)}
+                          </div>
+                          <div className="text-xs text-slate-500 mt-0.5">
+                            Target ${row.fair_value?.toFixed(2)}
+                          </div>
+                        </>
+                      ) : (
+                        <span className="text-slate-500">—</span>
+                      )}
+                    </td>
+
+                    <td className="py-4 px-6 text-right font-mono-num">
+                      <div
+                        className={`font-semibold ${
+                          row.upcoming_30d_win_rate >= 75 ? "text-[#10B981]" : "text-white"
+                        }`}
+                      >
+                        {row.upcoming_30d_win_rate.toFixed(0)}% Win
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        Avg {formatSignedPct(row.upcoming_30d_avg_return)}
+                      </div>
+                    </td>
+
+                    <td className="py-4 px-6 text-right">
+                      <span
+                        className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${
+                          sm.tone === "emerald"
+                            ? "bg-[#10B981]/15 text-[#10B981]"
+                            : sm.tone === "rose"
+                            ? "bg-[#F43F5E]/15 text-[#F43F5E]"
+                            : "bg-white/[0.06] text-slate-300"
+                        }`}
+                      >
+                        {sm.label}
                       </span>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                  <td className="py-3 px-4 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-1.5">
-                      <Link
-                        href={`/terminal/valuation/${encodeURIComponent(row.ticker)}`}
-                        className="rounded-md bg-slate-800 hover:bg-[#5C9CE6] text-[11px] font-bold text-slate-200 hover:text-white px-2.5 py-1 transition"
-                      >
-                        Valuation
-                      </Link>
-                      <Link
-                        href={`/terminal/seasonality/${encodeURIComponent(row.ticker)}`}
-                        className="rounded-md bg-slate-800 hover:bg-emerald-600 text-[11px] font-bold text-slate-200 hover:text-white px-2.5 py-1 transition"
-                      >
-                        Seasonality
-                      </Link>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

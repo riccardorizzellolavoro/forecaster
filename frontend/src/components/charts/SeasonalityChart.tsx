@@ -21,12 +21,10 @@ export function SeasonalityChart({
   onRangeSelect,
 }: SeasonalityChartProps) {
   const chartInstanceRef = useRef<ECharts | null>(null);
-
   const labels = useMemo(() => curves.map((c) => c.date_label), [curves]);
 
   const handleChartReady = useCallback((instance: ECharts) => {
     chartInstanceRef.current = instance;
-    // Activate horizontal drag-select brush tool immediately so users can drag any date window directly
     setTimeout(() => {
       if (!instance.isDisposed()) {
         instance.dispatchAction({
@@ -51,7 +49,6 @@ export function SeasonalityChart({
         const eIdx = Math.max(0, Math.min(364, Math.round(Math.max(rawStart, rawEnd))));
         if (eIdx - sIdx >= 2) {
           onRangeSelect(sIdx + 1, eIdx + 1);
-          // Clear temporary brush rectangle because markArea renders the persisted window cleanly
           const inst = chartInstanceRef.current;
           if (inst && !inst.isDisposed()) {
             inst.dispatchAction({ type: "brush", areas: [] });
@@ -78,18 +75,18 @@ export function SeasonalityChart({
 
     if (visibleHorizons.y10) {
       series.push({
-        name: "10-Year Detrended",
+        name: "10-Year",
         type: "line",
         data: curves.map((c) => c.curve_10y),
         smooth: 0.25,
         showSymbol: false,
-        lineStyle: { color: "#5C9CE6", width: 2.5 },
-        itemStyle: { color: "#5C9CE6" },
+        lineStyle: { color: "#3B82F6", width: 2 },
+        itemStyle: { color: "#3B82F6" },
         markArea: {
           silent: true,
           itemStyle: {
-            color: "rgba(16, 185, 129, 0.16)",
-            borderColor: "rgba(16, 185, 129, 0.55)",
+            color: "rgba(16, 185, 129, 0.12)",
+            borderColor: "rgba(16, 185, 129, 0.45)",
             borderWidth: 1,
             borderType: "dashed",
           },
@@ -100,20 +97,20 @@ export function SeasonalityChart({
 
     if (visibleHorizons.y20) {
       series.push({
-        name: "20-Year Detrended",
+        name: "20-Year",
         type: "line",
         data: curves.map((c) => c.curve_20y),
         smooth: 0.25,
         showSymbol: false,
-        lineStyle: { color: "#10B981", width: 2.5 },
+        lineStyle: { color: "#10B981", width: 2.2 },
         itemStyle: { color: "#10B981" },
         ...(series.length === 0
           ? {
               markArea: {
                 silent: true,
                 itemStyle: {
-                  color: "rgba(16, 185, 129, 0.16)",
-                  borderColor: "rgba(16, 185, 129, 0.55)",
+                  color: "rgba(16, 185, 129, 0.12)",
+                  borderColor: "rgba(16, 185, 129, 0.45)",
                   borderWidth: 1,
                   borderType: "dashed",
                 },
@@ -126,20 +123,20 @@ export function SeasonalityChart({
 
     if (visibleHorizons.y30) {
       series.push({
-        name: "30-Year Detrended",
+        name: "30-Year",
         type: "line",
         data: curves.map((c) => c.curve_30y),
         smooth: 0.25,
         showSymbol: false,
-        lineStyle: { color: "#F59E0B", width: 2, type: "dashed" },
-        itemStyle: { color: "#F59E0B" },
+        lineStyle: { color: "#94A3B8", width: 1.8, type: "dashed" },
+        itemStyle: { color: "#94A3B8" },
         ...(series.length === 0
           ? {
               markArea: {
                 silent: true,
                 itemStyle: {
-                  color: "rgba(16, 185, 129, 0.16)",
-                  borderColor: "rgba(16, 185, 129, 0.55)",
+                  color: "rgba(16, 185, 129, 0.12)",
+                  borderColor: "rgba(16, 185, 129, 0.45)",
                   borderWidth: 1,
                   borderType: "dashed",
                 },
@@ -154,9 +151,9 @@ export function SeasonalityChart({
       backgroundColor: "transparent",
       tooltip: {
         trigger: "axis",
-        backgroundColor: "#0F172A",
-        borderColor: "#334155",
-        textStyle: { color: "#F8FAFC", fontSize: 12 },
+        backgroundColor: "#12161F",
+        borderColor: "rgba(255,255,255,0.12)",
+        textStyle: { color: "#F1F5F9", fontSize: 12 },
         valueFormatter: (val) => {
           const n = Number(val);
           return `${n > 0 ? "+" : ""}${n.toFixed(2)}%`;
@@ -164,45 +161,39 @@ export function SeasonalityChart({
       },
       legend: {
         top: 4,
-        left: 8,
-        textStyle: { color: "#CBD5E1", fontSize: 11 },
+        left: 0,
+        textStyle: { color: "#94A3B8", fontSize: 11 },
       },
       toolbox: {
         show: true,
-        right: 12,
+        right: 8,
         top: 0,
-        feature: {
-          brush: { type: ["lineX", "clear"] },
-        },
-        iconStyle: { borderColor: "#94A3B8" },
+        feature: { brush: { type: ["lineX", "clear"] } },
+        iconStyle: { borderColor: "#64748B" },
       },
       brush: {
         xAxisIndex: 0,
         brushStyle: {
           borderWidth: 1,
-          color: "rgba(92, 156, 230, 0.22)",
-          borderColor: "#5C9CE6",
+          color: "rgba(59, 130, 246, 0.18)",
+          borderColor: "#3B82F6",
         },
       },
-      grid: { left: 54, right: 20, top: 44, bottom: 34 },
+      grid: { left: 48, right: 16, top: 44, bottom: 28 },
       xAxis: {
         type: "category",
         data: labels,
         boundaryGap: false,
-        axisLine: { lineStyle: { color: "#334155" } },
-        axisLabel: {
-          color: "#94A3B8",
-          fontSize: 11,
-          interval: 29,
-        },
+        axisLine: { lineStyle: { color: "rgba(255,255,255,0.08)" } },
+        axisLabel: { color: "#64748B", fontSize: 11, interval: 30 },
       },
       yAxis: {
         type: "value",
-        splitLine: { lineStyle: { color: "rgba(30, 41, 59, 0.65)" } },
+        splitLine: { lineStyle: { color: "rgba(255, 255, 255, 0.05)" } },
         axisLabel: {
-          color: "#94A3B8",
+          color: "#64748B",
           fontSize: 11,
-          formatter: (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(1)}%`,
+          formatter: (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(0)}%`,
         },
       },
       series,

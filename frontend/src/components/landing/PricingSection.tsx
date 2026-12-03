@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, ShieldCheck, Sparkles } from "lucide-react";
+import { Check } from "lucide-react";
 
 export function PricingSection() {
   const router = useRouter();
@@ -24,10 +24,10 @@ export function PricingSection() {
         window.location.href = data.checkoutUrl;
         return;
       }
-      setNotice(data.message || "Trial activated! Redirecting to Forecaster Terminal...");
-      setTimeout(() => router.push(data.redirectUrl || "/terminal"), 700);
+      setNotice(data.message || "7-day free trial activated.");
+      setTimeout(() => router.push("/terminal/AAPL"), 650);
     } catch {
-      router.push("/terminal");
+      router.push("/terminal/AAPL");
     } finally {
       setBusyPlan(null);
     }
@@ -36,80 +36,70 @@ export function PricingSection() {
   const tiers = [
     {
       id: "trial" as const,
-      name: "7-Day Free Trial",
-      badge: "NO CREDIT CARD",
+      name: "Free Trial",
       price: "$0",
-      period: "for 7 full days",
-      description: "Test the complete Forecaster Terminal across equities, FX, commodities, and crypto.",
+      subtitle: "7 days · No credit card required",
       features: [
-        "All 6 Valuation & Quality models (DCF, EVA, Lynch, Piotroski, Altman, Beneish)",
-        "10Y / 20Y / 30Y detrended seasonality & drag-select backtester",
-        "CFTC COT dashboard & SEC Form 4 / Congress feed",
-        "Citation-locked AI Transcript Analyst (25 queries/day)",
+        "DCF, EVA, Lynch & Piotroski models",
+        "10Y / 20Y / 30Y detrended seasonality",
+        "CFTC COT & Form 4 insider signals",
+        "Citation-locked AI Analyst drawer",
       ],
       cta: "Start 7-Day Free Trial",
-      featured: false,
+      primary: false,
     },
     {
       id: "pro" as const,
       name: "Pro Quant",
-      badge: "MOST POPULAR",
       price: billing === "annual" ? "$37" : "$49",
-      period: billing === "annual" ? "/mo billed annually" : "/month",
-      description: "For active swing traders and fundamental investors running daily quant screens.",
+      subtitle: billing === "annual" ? "Per month, billed annually" : "Per month, cancel anytime",
       features: [
-        "Unlimited tickers + live EODHD / FMP / SEC EDGAR sync",
-        "Multi-Asset Screener with custom saved alert presets",
-        "Real-time COT extreme-percentile & Form 4 cluster alerts",
-        "Unlimited Citation-Locked AI Analyst transcript audits",
-        "Includes 7-day free trial before first charge",
+        "Unlimited tickers & screener presets",
+        "Real-time COT extreme & insider alerts",
+        "Unlimited AI transcript audits",
+        "7-day free trial included",
       ],
-      cta: "Start Pro 7-Day Trial",
-      featured: true,
+      cta: "Start Pro Trial",
+      primary: true,
     },
     {
       id: "institutional" as const,
       name: "Institutional Desk",
-      badge: "TEAM & API",
       price: billing === "annual" ? "$112" : "$149",
-      period: billing === "annual" ? "/mo billed annually" : "/month",
-      description: "Built for family offices, RIAs, and quantitative research desks.",
+      subtitle: billing === "annual" ? "Per month, 5 desk seats" : "Per month, 5 desk seats",
       features: [
-        "Everything in Pro Quant plus 5 desk seats",
-        "REST API access to Valuation, Seasonality & COT endpoints",
-        "Exportable PDF research briefs & CSV seasonal backtests",
-        "Priority onboarding & dedicated quant support",
+        "Everything in Pro Quant",
+        "REST API access to quant engines",
+        "Live EODHD / FMP / SEC EDGAR sync",
+        "Priority quantitative support",
       ],
       cta: "Launch Desk Trial",
-      featured: false,
+      primary: false,
     },
   ];
 
   return (
     <section
       id="pricing"
-      className="w-full bg-[#0A0F1A] border-t border-slate-800/80 py-20 px-4 sm:px-6 lg:px-8"
+      className="w-full bg-[#0B0E14] border-t border-white/[0.08] py-24 px-6"
     >
-      <div className="max-w-7xl mx-auto">
-        <div className="text-center max-w-2xl mx-auto">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-3 py-1 text-xs font-bold text-emerald-400 uppercase tracking-wider">
-            <Sparkles className="w-3.5 h-3.5" />
-            Transparent Pricing
-          </span>
-          <h2 className="mt-4 text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-            Start with a 7-day free trial. No credit card required.
-          </h2>
-          <p className="mt-3 text-slate-400">
-            Upgrade anytime via Stripe with instant cancellation and zero hidden data fees.
-          </p>
+      <div className="max-w-6xl mx-auto">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-6">
+          <div>
+            <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+              Simple, transparent pricing
+            </h2>
+            <p className="mt-2 text-sm sm:text-base text-slate-400">
+              Start free for 7 days with no credit card required.
+            </p>
+          </div>
 
-          {/* Monthly / Annual Billing Toggle */}
-          <div className="mt-7 inline-flex items-center rounded-xl bg-[#11192B] border border-slate-800 p-1">
+          <div className="inline-flex items-center rounded-lg bg-[#12161F] border border-white/[0.08] p-1 self-start">
             <button
               type="button"
               onClick={() => setBilling("monthly")}
-              className={`px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
-                billing === "monthly" ? "bg-[#5C9CE6] text-white" : "text-slate-400 hover:text-white"
+              className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+                billing === "monthly" ? "bg-white/10 text-white" : "text-slate-400 hover:text-white"
               }`}
             >
               Monthly
@@ -117,58 +107,43 @@ export function PricingSection() {
             <button
               type="button"
               onClick={() => setBilling("annual")}
-              className={`px-4 py-2 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                billing === "annual" ? "bg-[#5C9CE6] text-white" : "text-slate-400 hover:text-white"
+              className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+                billing === "annual" ? "bg-white/10 text-white" : "text-slate-400 hover:text-white"
               }`}
             >
-              Annual
-              <span className="rounded bg-emerald-400/20 text-emerald-300 px-1.5 py-0.5 text-[10px]">
-                Save 25%
-              </span>
+              Annual <span className="text-[#10B981] ml-1">-25%</span>
             </button>
           </div>
         </div>
 
         {notice && (
-          <div className="mt-6 max-w-xl mx-auto rounded-xl bg-emerald-500/15 border border-emerald-500/40 px-4 py-3 text-center text-sm font-semibold text-emerald-300">
+          <div className="mt-6 rounded-lg bg-[#10B981]/10 border border-[#10B981]/30 px-4 py-3 text-sm text-[#10B981]">
             {notice}
           </div>
         )}
 
-        <div className="mt-12 grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="mt-10 grid grid-cols-1 lg:grid-cols-3 gap-6">
           {tiers.map((tier) => (
             <div
               key={tier.id}
-              className={`rounded-2xl p-7 flex flex-col justify-between transition ${
-                tier.featured
-                  ? "bg-gradient-to-b from-[#132038] to-[#0E1627] border-2 border-[#5C9CE6] shadow-2xl shadow-[#5C9CE6]/15"
-                  : "bg-[#0F1624] border border-slate-800"
+              className={`rounded-xl bg-[#12161F] p-6 flex flex-col justify-between gap-8 ${
+                tier.primary
+                  ? "border border-[#3B82F6]/50"
+                  : "border border-white/[0.08]"
               }`}
             >
               <div>
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-lg font-extrabold text-white">{tier.name}</h3>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${
-                      tier.featured
-                        ? "bg-[#5C9CE6] text-white"
-                        : "bg-slate-800 text-slate-300"
-                    }`}
-                  >
-                    {tier.badge}
-                  </span>
+                <div className="text-sm font-medium text-slate-300">{tier.name}</div>
+                <div className="mt-4 text-3xl font-semibold tabular-nums text-white">
+                  {tier.price}
                 </div>
-                <div className="mt-5 flex items-baseline gap-1.5">
-                  <span className="font-mono-num text-4xl font-black text-white">{tier.price}</span>
-                  <span className="text-xs font-medium text-slate-400">{tier.period}</span>
-                </div>
-                <p className="mt-3 text-xs text-slate-400 leading-relaxed">{tier.description}</p>
+                <p className="mt-1 text-sm text-slate-400">{tier.subtitle}</p>
 
-                <ul className="mt-6 space-y-3 text-sm text-slate-200">
+                <ul className="mt-6 pt-6 border-t border-white/[0.08] space-y-3 text-sm text-slate-300">
                   {tier.features.map((feat) => (
                     <li key={feat} className="flex items-start gap-2.5">
-                      <Check className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                      <span className="text-[13px] leading-snug">{feat}</span>
+                      <Check className="w-4 h-4 text-[#10B981] shrink-0 mt-0.5" />
+                      <span>{feat}</span>
                     </li>
                   ))}
                 </ul>
@@ -178,22 +153,17 @@ export function PricingSection() {
                 type="button"
                 disabled={busyPlan === tier.id}
                 onClick={() => handleCheckout(tier.id)}
-                className={`mt-8 w-full rounded-xl py-3 px-4 text-sm font-bold transition cursor-pointer ${
-                  tier.featured
-                    ? "bg-[#5C9CE6] hover:bg-[#498AD8] text-white shadow-lg shadow-[#5C9CE6]/25"
-                    : "bg-slate-800 hover:bg-slate-700 text-white border border-slate-700"
+                className={`w-full rounded-lg py-2.5 px-4 text-sm font-medium transition-colors cursor-pointer ${
+                  tier.primary
+                    ? "bg-[#3B82F6] hover:bg-[#2563EB] text-white"
+                    : "bg-white/[0.06] hover:bg-white/[0.11] text-white"
                 }`}
               >
-                {busyPlan === tier.id ? "Initializing..." : tier.cta}
+                {busyPlan === tier.id ? "Opening..." : tier.cta}
               </button>
             </div>
           ))}
         </div>
-
-        <p className="mt-8 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          Secured by Stripe Billing • 7-Day No-Credit-Card Trial • Instant Terminal Activation
-        </p>
       </div>
     </section>
   );

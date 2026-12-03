@@ -15,9 +15,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Forecaster.biz — Financial Intelligence Terminal & Quant Seasonality",
+  title: "Forecaster.biz — Calm Quantitative Financial Intelligence",
   description:
-    "Deterministic multi-model stock valuation, 30-year detrended seasonality, CFTC Commitment of Traders & insider tracking, and zero-hallucination citation-locked AI financial analyst.",
+    "Deterministic stock valuation, 30-year detrended seasonality, CFTC COT & insider tracking, and citation-locked AI financial research.",
 };
 
 export default function RootLayout({
@@ -27,7 +27,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable}`}>
-      <body className="min-h-screen bg-[#07090E] text-slate-100 antialiased">
+      <body className="min-h-screen bg-[#0B0E14] text-slate-100 antialiased">
         {children}
       </body>
     </html>
