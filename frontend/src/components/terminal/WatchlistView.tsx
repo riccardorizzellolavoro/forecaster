@@ -1,14 +1,22 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { Plus, Star } from "lucide-react";
+import { Newspaper, Plus, Radar, Star } from "lucide-react";
 import type { WatchlistEntry } from "@/lib/db";
 import { MARKET_CATEGORIES, resolveInstrument } from "@/lib/markets";
+import { computeMoodAndDrawdown } from "@/lib/quant/moodDrawdown";
+import { getLatestNewsImpact } from "@/lib/quant/news";
+import { getTradesForSymbol } from "@/lib/quant/smartMoney";
+import { computeLocalValuation } from "@/lib/quant/valuation";
+import { formatPrice, formatSignedPct } from "@/lib/utils";
 
 interface WatchlistViewProps {
   watchlist: WatchlistEntry[];
   onToggleStar: (symbol: string, label?: string, category?: string) => void;
-  onJumpToSymbol: (symbol: string, tab?: "chart" | "valuation") => void;
+  onJumpToSymbol: (
+    symbol: string,
+    tab?: "chart" | "valuation" | "mood" | "smart-money"
+  ) => void;
 }
 
 export function WatchlistView({
@@ -30,18 +38,41 @@ export function WatchlistView({
     setCustomInput("");
   };
 
-  // Group starred entries by the 6 asset classes
+  // Enrich starred items with quick-glance Fair Value, MMM gauge score, News alert & Insider flag
   const groupedStarred = useMemo(() => {
-    const groups = new Map<string, ReturnType<typeof resolveInstrument>[]>();
-    for (const cat of MARKET_CATEGORIES) {
-      groups.set(cat.id, []);
-    }
+    const groups = new Map<
+      string,
+      Array<{
+        inst: ReturnType<typeof resolveInstrument>;
+        upsidePct: number | null;
+        mmmScore: number;
+        newsImpact: "Bullish" | "Neutral" | "Bearish";
+        hasInsiderBuy: boolean;
+      }>
+    >();
+
+    for (const cat of MARKET_CATEGORIES) groups.set(cat.id, []);
+
     for (const item of watchlist) {
       const inst = resolveInstrument(item.symbol);
+      const val = inst.isEquity ? computeLocalValuation(inst.symbol) : null;
+      const mood = computeMoodAndDrawdown(inst.symbol);
+      const newsImpact = getLatestNewsImpact(inst.symbol);
+      const hasInsiderBuy = getTradesForSymbol(inst.symbol).some(
+        (t) => t.transactionType === "BUY"
+      );
+
       const list = groups.get(inst.category) ?? [];
-      list.push(inst);
+      list.push({
+        inst,
+        upsidePct: val?.mispricingPct ?? null,
+        mmmScore: mood.currentMmm,
+        newsImpact,
+        hasInsiderBuy,
+      });
       groups.set(inst.category, list);
     }
+
     return MARKET_CATEGORIES.map((cat) => ({
       ...cat,
       starredItems: groups.get(cat.id) ?? [],
@@ -55,7 +86,7 @@ export function WatchlistView({
           <h1 className="text-2xl font-semibold tracking-tight text-white">Watchlist</h1>
           <p className="mt-1 text-sm text-slate-400">
             Stored locally in <code className="font-mono-num text-slate-300">./data/forecaster.db</code>{" "}
-            and organized across all 6 global asset classes.
+            with live Fair Value, Market Mood, AI news impact, and insider flags.
           </p>
         </div>
 
@@ -79,7 +110,7 @@ export function WatchlistView({
       </div>
 
       {/* Starred Watchlist Grouped by 6 Asset Classes */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         {groupedStarred.map((group) => (
           <div
             key={group.id}
@@ -98,46 +129,101 @@ export function WatchlistView({
               </p>
             ) : (
               <div className="divide-y divide-white/[0.06]">
-                {group.starredItems.map((inst) => (
-                  <div
-                    key={inst.symbol}
-                    className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-mono-num text-sm font-semibold text-white truncate">
-                        {inst.symbol}
-                      </div>
-                      <div className="text-xs text-slate-400 truncate">{inst.name}</div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
+                {group.starredItems.map(
+                  ({ inst, upsidePct, mmmScore, newsImpact, hasInsiderBuy }) => (
+                    <div
+                      key={inst.symbol}
+                      className="py-3.5 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-3"
+                    >
                       <button
                         type="button"
                         onClick={() => onJumpToSymbol(inst.symbol, "chart")}
-                        className="rounded-md bg-white/[0.06] hover:bg-[#3B82F6] px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white transition cursor-pointer"
+                        className="text-left min-w-0 flex-1 cursor-pointer group"
                       >
-                        Chart
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono-num text-sm font-semibold text-white group-hover:text-[#3B82F6] transition truncate">
+                            {inst.symbol}
+                          </span>
+                          <span className="font-mono-num text-xs text-slate-300">
+                            {formatPrice(inst.seedPrice, inst.category)}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-400 truncate mt-0.5">{inst.name}</div>
                       </button>
-                      {inst.isEquity && (
+
+                      {/* Quick-Glance Pills: Fair Value, MMM Gauge, News Alert, Insider Flag */}
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {upsidePct !== null && (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToSymbol(inst.symbol, "valuation")}
+                            title="Open Fair Value"
+                            className={`rounded-full px-2 py-0.5 font-mono-num text-[11px] font-medium cursor-pointer ${
+                              upsidePct >= 0
+                                ? "bg-[#10B981]/15 text-[#10B981]"
+                                : "bg-[#F43F5E]/15 text-[#F43F5E]"
+                            }`}
+                          >
+                            FV {formatSignedPct(upsidePct, 0)}
+                          </button>
+                        )}
+
                         <button
                           type="button"
-                          onClick={() => onJumpToSymbol(inst.symbol, "valuation")}
-                          className="rounded-md bg-white/[0.06] hover:bg-[#10B981] px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white transition cursor-pointer"
+                          onClick={() => onJumpToSymbol(inst.symbol, "mood")}
+                          title="Market Mood Meter"
+                          className={`rounded-full px-2 py-0.5 font-mono-num text-[11px] font-medium cursor-pointer ${
+                            mmmScore <= -50
+                              ? "bg-[#10B981]/15 text-[#10B981]"
+                              : mmmScore >= 50
+                              ? "bg-[#F43F5E]/15 text-[#F43F5E]"
+                              : "bg-white/[0.06] text-slate-300"
+                          }`}
                         >
-                          Val
+                          MMM {mmmScore > 0 ? "+" : ""}
+                          {mmmScore.toFixed(0)}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => onToggleStar(inst.symbol, inst.name, inst.category)}
-                        aria-label={`Unstar ${inst.symbol}`}
-                        className="p-1 text-[#3B82F6] hover:text-slate-400 cursor-pointer"
-                      >
-                        <Star className="w-3.5 h-3.5 fill-current" />
-                      </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onJumpToSymbol(inst.symbol, "smart-money")}
+                          title={`Latest AI News Impact: ${newsImpact}`}
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                            newsImpact === "Bullish"
+                              ? "bg-[#10B981]/10 text-[#10B981]"
+                              : newsImpact === "Bearish"
+                              ? "bg-[#F43F5E]/10 text-[#F43F5E]"
+                              : "bg-white/[0.05] text-slate-400"
+                          }`}
+                        >
+                          <Newspaper className="w-3 h-3" />
+                          {newsImpact}
+                        </button>
+
+                        {hasInsiderBuy && (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToSymbol(inst.symbol, "smart-money")}
+                            title="Recent Insider / Congress Buy"
+                            className="inline-flex items-center gap-1 rounded-full bg-[#3B82F6]/15 text-[#3B82F6] px-2 py-0.5 text-[11px] font-medium cursor-pointer"
+                          >
+                            <Radar className="w-3 h-3" />
+                            Insider
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => onToggleStar(inst.symbol, inst.name, inst.category)}
+                          aria-label={`Unstar ${inst.symbol}`}
+                          className="p-1 text-[#3B82F6] hover:text-slate-400 cursor-pointer"
+                        >
+                          <Star className="w-3.5 h-3.5 fill-current" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  )
+                )}
               </div>
             )}
           </div>
@@ -160,7 +246,7 @@ export function WatchlistView({
               <div className="text-xs font-medium text-slate-400 uppercase tracking-wider">
                 {cat.label}
               </div>
-              <div className="divide-y divide-white/[0.06]">
+              <div className="divide-y divide-white/[0.06] max-h-[340px] overflow-y-auto terminal-scroll pr-1">
                 {cat.instruments.map((inst) => {
                   const starred = starredSet.has(inst.symbol);
                   return (

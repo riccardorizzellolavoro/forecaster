@@ -11,8 +11,11 @@ import {
   StickyNote,
 } from "lucide-react";
 import { AiAnalystDrawer } from "@/components/terminal/AiAnalystDrawer";
+import { CalendarView } from "@/components/terminal/CalendarView";
 import { CommandPalette } from "@/components/terminal/CommandPalette";
 import { LeftIconRail, type TopViewId } from "@/components/terminal/LeftIconRail";
+import { MacroView } from "@/components/terminal/MacroView";
+import { MoodDrawdownTab } from "@/components/terminal/MoodDrawdownTab";
 import { NotesDrawer } from "@/components/terminal/NotesDrawer";
 import { ScreenerView } from "@/components/terminal/ScreenerView";
 import { SeasonalityTab } from "@/components/terminal/SeasonalityTab";
@@ -31,17 +34,19 @@ import {
 } from "@/lib/db";
 import { resolveInstrument } from "@/lib/markets";
 import { getLocalCotSeries } from "@/lib/quant/cot";
+import { computeMoodAndDrawdown } from "@/lib/quant/moodDrawdown";
 import { computeLocalSeasonality } from "@/lib/quant/seasonality";
 import { getTradesForSymbol } from "@/lib/quant/smartMoney";
 import { computeLocalValuation } from "@/lib/quant/valuation";
 import { formatSignedPct } from "@/lib/utils";
 
-type WorkspaceTab = "chart" | "valuation" | "seasonality" | "smart-money";
+type WorkspaceTab = "chart" | "valuation" | "seasonality" | "mood" | "smart-money";
 
 export default function ForecasterPortableApp() {
   const [hydrated, setHydrated] = useState(false);
   const [activeView, setActiveView] = useState<TopViewId>("workspace");
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("chart");
+  const [calendarFocusSymbol, setCalendarFocusSymbol] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>([]);
@@ -125,6 +130,11 @@ export default function ForecasterPortableApp() {
     [settings.gridSymbols, settings.layoutMode, focusedSlot]
   );
 
+  const handleOpenEarningsForSymbol = useCallback((symbol: string) => {
+    setCalendarFocusSymbol(symbol);
+    setActiveView("calendar");
+  }, []);
+
   const handleSetLayoutMode = useCallback(async (mode: LayoutMode) => {
     setFocusedSlot(0);
     const next = await localDb.saveSettings({ layoutMode: mode });
@@ -153,7 +163,7 @@ export default function ForecasterPortableApp() {
     await localDb.saveValuationOverride(activeSymbol, clean);
   }, [activeSymbol]);
 
-  // Live At-a-Glance quant summaries for active symbol
+  // Live 4-Pill At-a-Glance Quant Summaries for active symbol
   const valuation = useMemo(
     () => computeLocalValuation(activeSymbol, valOverride),
     [activeSymbol, valOverride]
@@ -163,6 +173,8 @@ export default function ForecasterPortableApp() {
     () => computeLocalSeasonality(activeSymbol, 337, 2, 20).selected_window,
     [activeSymbol]
   );
+
+  const moodSummary = useMemo(() => computeMoodAndDrawdown(activeSymbol), [activeSymbol]);
 
   const smartMoneyPill = useMemo(() => {
     const trades = getTradesForSymbol(activeSymbol);
@@ -204,14 +216,15 @@ export default function ForecasterPortableApp() {
 
   const workspaceTabs: Array<{ id: WorkspaceTab; label: string; shortLabel: string }> = [
     { id: "chart", label: "Chart", shortLabel: "Chart" },
-    { id: "valuation", label: "Valuation & Quality", shortLabel: "Valuation" },
-    { id: "seasonality", label: "Seasonality", shortLabel: "Seasonality" },
-    { id: "smart-money", label: "Smart Money", shortLabel: "Smart Money" },
+    { id: "valuation", label: "Valuation & Fundamentals", shortLabel: "Valuation" },
+    { id: "seasonality", label: "Seasonality & Pattern", shortLabel: "Seasonality" },
+    { id: "mood", label: "Mood & Drawdown", shortLabel: "Mood" },
+    { id: "smart-money", label: "Smart Money & News", shortLabel: "Smart Money" },
   ];
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-[#0B0E14] text-slate-100">
-      {/* Slim 64px Collapsible Left Icon Rail (5 Core Views) */}
+      {/* Slim 64px Icon Rail (6 Core Views + Bottom-Pinned Settings) */}
       <LeftIconRail activeView={activeView} onSelectView={setActiveView} />
 
       {/* Main Content Area Offset by 64px Icon Rail */}
@@ -224,7 +237,7 @@ export default function ForecasterPortableApp() {
               type="button"
               onClick={() => setCmdkOpen(true)}
               data-testid="cmdk-trigger"
-              className="flex items-center justify-between gap-2 w-[150px] xl:w-[210px] rounded-lg bg-[#12161F] hover:bg-[#171C28] border border-white/[0.08] px-3 py-1.5 text-xs text-slate-400 transition cursor-pointer shrink-0"
+              className="flex items-center justify-between gap-2 w-[145px] xl:w-[195px] rounded-lg bg-[#12161F] hover:bg-[#171C28] border border-white/[0.08] px-3 py-1.5 text-xs text-slate-400 transition cursor-pointer shrink-0"
             >
               <span className="flex items-center gap-1.5 truncate">
                 <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -237,7 +250,7 @@ export default function ForecasterPortableApp() {
               data-testid="active-symbol-badge"
               className="hidden sm:flex items-center gap-1.5 rounded-lg bg-[#12161F] border border-white/[0.08] px-2.5 py-1 text-xs min-w-0"
             >
-              <span className="font-mono-num font-semibold text-white truncate max-w-[120px] xl:max-w-[160px]">
+              <span className="font-mono-num font-semibold text-white truncate max-w-[115px] xl:max-w-[150px]">
                 {activeInstrument.symbol}
               </span>
               <button
@@ -271,7 +284,7 @@ export default function ForecasterPortableApp() {
             </div>
           </div>
 
-          {/* Center: Workspace Segmented Control (when in Workspace view) */}
+          {/* Center: 5 Clean Segmented Workspace Tabs */}
           {activeView === "workspace" && (
             <div
               role="tablist"
@@ -286,14 +299,14 @@ export default function ForecasterPortableApp() {
                   type="button"
                   onClick={() => setWorkspaceTab(tab.id)}
                   data-testid={`tab-${tab.id}`}
-                  className={`px-2.5 xl:px-3.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer ${
+                  className={`px-2.5 2xl:px-3.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer ${
                     workspaceTab === tab.id
                       ? "bg-white/10 text-white"
                       : "text-slate-400 hover:text-white"
                   }`}
                 >
-                  <span className="hidden xl:inline">{tab.label}</span>
-                  <span className="xl:hidden">{tab.shortLabel}</span>
+                  <span className="hidden 2xl:inline">{tab.label}</span>
+                  <span className="2xl:hidden">{tab.shortLabel}</span>
                 </button>
               ))}
             </div>
@@ -352,7 +365,7 @@ export default function ForecasterPortableApp() {
         {/* ================= VIEW 1: WORKSPACE ================= */}
         {activeView === "workspace" && (
           <div className="flex-1 flex flex-col min-h-0">
-            {/* Compact Top "At-a-Glance" Strip (3 Clickable Summary Pills) */}
+            {/* Compact Top "At-a-Glance" Strip (4 Clickable Summary Pills) */}
             <div
               data-testid="at-a-glance-strip"
               className="shrink-0 px-4 py-2 bg-[#0B0E14] border-b border-white/[0.06] flex flex-wrap items-center gap-2.5 text-xs"
@@ -404,6 +417,28 @@ export default function ForecasterPortableApp() {
                 <span className="font-mono-num text-slate-400">
                   ({formatSignedPct(seasonal30d.avg_return_pct)})
                 </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab("mood")}
+                data-testid="pill-market-mood"
+                className="inline-flex items-center gap-2 rounded-full bg-[#12161F] hover:bg-[#171C28] border border-white/[0.08] px-3 py-1 transition cursor-pointer"
+              >
+                <span className="text-slate-400">Market Mood</span>
+                <span
+                  className={`font-mono-num font-semibold ${
+                    moodSummary.currentMmm <= -50
+                      ? "text-[#10B981]"
+                      : moodSummary.currentMmm >= 50
+                      ? "text-[#F43F5E]"
+                      : "text-white"
+                  }`}
+                >
+                  {moodSummary.currentMmm > 0 ? "+" : ""}
+                  {moodSummary.currentMmm.toFixed(0)}
+                </span>
+                <span className="text-slate-400">{moodSummary.zone}</span>
               </button>
 
               <button
@@ -487,14 +522,19 @@ export default function ForecasterPortableApp() {
                       override={valOverride}
                       onUpdateOverride={handleUpdateValuationOverride}
                       onResetOverride={handleResetValuationOverride}
+                      onOpenEarnings={handleOpenEarningsForSymbol}
                     />
                   )}
                   {workspaceTab === "seasonality" && (
                     <SeasonalityTab instrument={activeInstrument} />
                   )}
+                  {workspaceTab === "mood" && (
+                    <MoodDrawdownTab instrument={activeInstrument} />
+                  )}
                   {workspaceTab === "smart-money" && (
                     <SmartMoneyView
                       activeInstrument={activeInstrument}
+                      settings={settings}
                       onJumpToSymbol={(sym) => handleSelectSymbol(sym, "chart")}
                     />
                   )}
@@ -504,7 +544,7 @@ export default function ForecasterPortableApp() {
           </div>
         )}
 
-        {/* ================= VIEW 2: SCREENER ================= */}
+        {/* ================= VIEW 2: MULTI-MODE SCREENERS ================= */}
         {activeView === "screener" && (
           <main className="flex-1 overflow-y-auto terminal-scroll p-6">
             <div className="max-w-[1320px] mx-auto">
@@ -513,7 +553,48 @@ export default function ForecasterPortableApp() {
           </main>
         )}
 
-        {/* ================= VIEW 3: WATCHLIST ================= */}
+        {/* ================= VIEW 3: MACRO (SECTOR MAP & INDEX RANKINGS) ================= */}
+        {activeView === "macro" && (
+          <main className="flex-1 overflow-y-auto terminal-scroll p-6">
+            <div className="max-w-[1320px] mx-auto">
+              <MacroView onJumpToSymbol={(sym) => handleSelectSymbol(sym, "chart")} />
+            </div>
+          </main>
+        )}
+
+        {/* ================= VIEW 4: CALENDAR (EARNINGS, DIVIDENDS, POLYMARKET) ================= */}
+        {activeView === "calendar" && (
+          <main className="flex-1 overflow-y-auto terminal-scroll p-6">
+            <div className="max-w-[1320px] mx-auto">
+              <CalendarView
+                watchlist={watchlist}
+                initialSymbol={calendarFocusSymbol}
+                onJumpToSymbol={(sym) => handleSelectSymbol(sym, "chart")}
+              />
+            </div>
+          </main>
+        )}
+
+        {/* ================= VIEW 5: GLOBAL SMART MONEY ================= */}
+        {activeView === "smart-money" && (
+          <main className="flex-1 overflow-y-auto terminal-scroll p-6">
+            <div className="max-w-[1320px] mx-auto space-y-6">
+              <div>
+                <h1 className="text-2xl font-semibold tracking-tight text-white">Smart Money</h1>
+                <p className="mt-1 text-sm text-slate-400">
+                  CFTC Commitment of Traders positioning, SEC Form 4 cluster buys, US Congress
+                  disclosures, and grounded AI news impact.
+                </p>
+              </div>
+              <SmartMoneyView
+                settings={settings}
+                onJumpToSymbol={(sym) => handleSelectSymbol(sym, "chart")}
+              />
+            </div>
+          </main>
+        )}
+
+        {/* ================= VIEW 6: WATCHLIST ================= */}
         {activeView === "watchlist" && (
           <main className="flex-1 overflow-y-auto terminal-scroll p-6">
             <div className="max-w-[1320px] mx-auto">
@@ -526,23 +607,7 @@ export default function ForecasterPortableApp() {
           </main>
         )}
 
-        {/* ================= VIEW 4: GLOBAL SMART MONEY ================= */}
-        {activeView === "smart-money" && (
-          <main className="flex-1 overflow-y-auto terminal-scroll p-6">
-            <div className="max-w-[1320px] mx-auto space-y-6">
-              <div>
-                <h1 className="text-2xl font-semibold tracking-tight text-white">Smart Money</h1>
-                <p className="mt-1 text-sm text-slate-400">
-                  CFTC Commitment of Traders positioning, SEC Form 4 cluster buys, and US Congress
-                  disclosures.
-                </p>
-              </div>
-              <SmartMoneyView onJumpToSymbol={(sym) => handleSelectSymbol(sym, "chart")} />
-            </div>
-          </main>
-        )}
-
-        {/* ================= VIEW 5: SETTINGS ================= */}
+        {/* ================= SETTINGS ================= */}
         {activeView === "settings" && (
           <main className="flex-1 overflow-y-auto terminal-scroll p-6">
             <div className="max-w-[1320px] mx-auto">

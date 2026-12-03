@@ -99,6 +99,32 @@ fn init_sqlite(db_path: &PathBuf) -> Result<Connection, String> {
             section_title,
             content
         );
+        CREATE TABLE IF NOT EXISTS quarterly_financials (
+            symbol TEXT NOT NULL,
+            quarter TEXT NOT NULL,
+            revenue_m REAL NOT NULL,
+            net_income_m REAL NOT NULL,
+            fcf_m REAL NOT NULL,
+            PRIMARY KEY (symbol, quarter)
+        );
+        CREATE TABLE IF NOT EXISTS calendar_events (
+            id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            event_date TEXT NOT NULL,
+            market_cap_b REAL NOT NULL,
+            eps_estimate REAL,
+            dividend_amount REAL,
+            metadata_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS polymarket_odds (
+            symbol TEXT PRIMARY KEY,
+            question TEXT NOT NULL,
+            yes_prob_pct REAL NOT NULL,
+            volume_usd REAL NOT NULL,
+            market_url TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         ",
     )
     .map_err(|e| format!("Failed to create SQLite schema: {e}"))?;
@@ -122,6 +148,112 @@ fn init_sqlite(db_path: &PathBuf) -> Result<Connection, String> {
             let _ = conn.execute(
                 "INSERT OR IGNORE INTO watchlist (symbol, label, category, added_at) VALUES (?1, ?2, ?3, ?4)",
                 params![sym, label, cat, format!("2026-12-01T00:00:0{idx}Z")],
+            );
+        }
+    }
+
+    // Seed quarterly income statements (including 5 true Breakeven turnaround stocks) on first boot
+    let q_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM quarterly_financials", [], |row| row.get(0))
+        .unwrap_or(0);
+    if q_count == 0 {
+        let q_seeds: [(&str, &str, f64, f64, f64); 40] = [
+            // RIVN: 6 consecutive losing quarters -> Q3 '26 profit
+            ("NASDAQ:RIVN", "Q2 '25", 1158.0, -1457.0, -1040.0),
+            ("NASDAQ:RIVN", "Q3 '25", 1210.0, -1100.0, -820.0),
+            ("NASDAQ:RIVN", "Q4 '25", 1420.0, -743.0, -510.0),
+            ("NASDAQ:RIVN", "Q1 '26", 1590.0, -490.0, -280.0),
+            ("NASDAQ:RIVN", "Q2 '26", 1780.0, -210.0, -65.0),
+            ("NASDAQ:RIVN", "Q3 '26", 2040.0, 142.0, 118.0),
+            // SNAP: 7 consecutive losing quarters -> Q3 '26 profit
+            ("NYSE:SNAP", "Q2 '25", 1237.0, -249.0, -73.0),
+            ("NYSE:SNAP", "Q3 '25", 1373.0, -153.0, 42.0),
+            ("NYSE:SNAP", "Q4 '25", 1557.0, -82.0, 110.0),
+            ("NYSE:SNAP", "Q1 '26", 1412.0, -64.0, 88.0),
+            ("NYSE:SNAP", "Q2 '26", 1528.0, -28.0, 124.0),
+            ("NYSE:SNAP", "Q3 '26", 1685.0, 96.0, 198.0),
+            // U: 6 consecutive losing quarters -> Q3 '26 profit
+            ("NYSE:U", "Q2 '25", 449.0, -126.0, 18.0),
+            ("NYSE:U", "Q3 '25", 462.0, -98.0, 32.0),
+            ("NYSE:U", "Q4 '25", 495.0, -74.0, 54.0),
+            ("NYSE:U", "Q1 '26", 518.0, -48.0, 62.0),
+            ("NYSE:U", "Q2 '26", 542.0, -19.0, 78.0),
+            ("NYSE:U", "Q3 '26", 584.0, 44.0, 105.0),
+            // ROKU: 8 consecutive losing quarters -> Q3 '26 profit
+            ("NASDAQ:ROKU", "Q2 '25", 968.0, -34.0, 58.0),
+            ("NASDAQ:ROKU", "Q3 '25", 1062.0, -19.0, 74.0),
+            ("NASDAQ:ROKU", "Q4 '25", 1215.0, -28.0, 96.0),
+            ("NASDAQ:ROKU", "Q1 '26", 1094.0, -14.0, 82.0),
+            ("NASDAQ:ROKU", "Q2 '26", 1188.0, -6.0, 112.0),
+            ("NASDAQ:ROKU", "Q3 '26", 1296.0, 68.0, 148.0),
+            // SE: 5 consecutive losing quarters -> Q3 '26 profit
+            ("NYSE:SE", "Q2 '25", 3808.0, -92.0, 180.0),
+            ("NYSE:SE", "Q3 '25", 4120.0, -64.0, 240.0),
+            ("NYSE:SE", "Q4 '25", 4490.0, -41.0, 310.0),
+            ("NYSE:SE", "Q1 '26", 4680.0, -29.0, 360.0),
+            ("NYSE:SE", "Q2 '26", 4950.0, -11.0, 415.0),
+            ("NYSE:SE", "Q3 '26", 5340.0, 286.0, 540.0),
+            // Profitable blue-chips (non-breakeven controls)
+            ("NASDAQ:AAPL", "Q2 '26", 98400.0, 27800.0, 29400.0),
+            ("NASDAQ:AAPL", "Q3 '26", 104600.0, 31200.0, 32600.0),
+            ("NASDAQ:NVDA", "Q2 '26", 39800.0, 22400.0, 23100.0),
+            ("NASDAQ:NVDA", "Q3 '26", 44200.0, 25100.0, 26000.0),
+            ("NASDAQ:MSFT", "Q2 '26", 68400.0, 24100.0, 22400.0),
+            ("NASDAQ:MSFT", "Q3 '26", 71800.0, 25600.0, 23900.0),
+            ("NASDAQ:GOOGL", "Q2 '26", 92400.0, 26800.0, 25200.0),
+            ("NASDAQ:GOOGL", "Q3 '26", 96800.0, 28900.0, 27400.0),
+            ("NASDAQ:AMZN", "Q2 '26", 168400.0, 18900.0, 22100.0),
+            ("NASDAQ:AMZN", "Q3 '26", 176200.0, 21400.0, 24800.0),
+        ];
+        for (sym, qtr, rev, ni, fcf) in q_seeds.iter() {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO quarterly_financials (symbol, quarter, revenue_m, net_income_m, fcf_m) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![sym, qtr, rev, ni, fcf],
+            );
+        }
+    }
+
+    // Seed upcoming calendar events & Polymarket probabilities on first boot
+    let cal_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM calendar_events", [], |row| row.get(0))
+        .unwrap_or(0);
+    if cal_count == 0 {
+        let cal_seeds: [(&str, &str, &str, &str, f64, f64, f64); 10] = [
+            ("earn-nvda-20261210", "NASDAQ:NVDA", "earnings", "2026-12-10", 3778.0, 1.04, 0.0),
+            ("earn-aapl-20261214", "NASDAQ:AAPL", "earnings", "2026-12-14", 3747.0, 2.38, 0.0),
+            ("earn-msft-20261216", "NASDAQ:MSFT", "earnings", "2026-12-16", 3441.0, 3.46, 0.0),
+            ("earn-googl-20261217", "NASDAQ:GOOGL", "earnings", "2026-12-17", 2310.0, 2.28, 0.0),
+            ("earn-amzn-20261218", "NASDAQ:AMZN", "earnings", "2026-12-18", 2295.0, 1.84, 0.0),
+            ("earn-meta-20261221", "NASDAQ:META", "earnings", "2026-12-21", 1580.0, 6.62, 0.0),
+            ("earn-jpm-20261222", "NYSE:JPM", "earnings", "2026-12-22", 674.0, 4.58, 0.0),
+            ("earn-amd-20261223", "NASDAQ:AMD", "earnings", "2026-12-23", 231.0, 1.48, 0.0),
+            ("div-aapl-20261211", "NASDAQ:AAPL", "dividend", "2026-12-11", 3747.0, 0.0, 0.26),
+            ("div-jpm-20261215", "NYSE:JPM", "dividend", "2026-12-15", 674.0, 0.0, 1.30),
+        ];
+        for (id, sym, etype, edate, mcap, eps, div_amt) in cal_seeds.iter() {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO calendar_events (id, symbol, event_type, event_date, market_cap_b, eps_estimate, dividend_amount, metadata_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '{}')",
+                params![id, sym, etype, edate, mcap, eps, div_amt],
+            );
+        }
+    }
+
+    let poly_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM polymarket_odds", [], |row| row.get(0))
+        .unwrap_or(0);
+    if poly_count == 0 {
+        let poly_seeds: [(&str, &str, f64, f64, &str); 6] = [
+            ("NASDAQ:AAPL", "Will Apple (AAPL) beat Q4 2026 consensus EPS?", 74.0, 1840000.0, "https://polymarket.com/markets?_q=AAPL"),
+            ("NASDAQ:NVDA", "Will NVIDIA (NVDA) beat Q4 2026 EPS & guide above consensus?", 81.0, 4290000.0, "https://polymarket.com/markets?_q=NVDA"),
+            ("NASDAQ:MSFT", "Will Microsoft (MSFT) beat Q4 2026 EPS estimate?", 77.0, 1460000.0, "https://polymarket.com/markets?_q=MSFT"),
+            ("NASDAQ:GOOGL", "Will Alphabet (GOOGL) beat Q4 2026 EPS estimate?", 72.0, 1120000.0, "https://polymarket.com/markets?_q=GOOGL"),
+            ("NASDAQ:AMZN", "Will Amazon (AMZN) beat Q4 2026 EPS estimate?", 79.0, 1590000.0, "https://polymarket.com/markets?_q=AMZN"),
+            ("NASDAQ:AMD", "Will AMD beat Q4 2026 EPS & data-center revenue target?", 66.0, 940000.0, "https://polymarket.com/markets?_q=AMD"),
+        ];
+        for (sym, q, prob, vol, url) in poly_seeds.iter() {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO polymarket_odds (symbol, question, yes_prob_pct, volume_usd, market_url, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, '2026-12-03T00:00:00Z')",
+                params![sym, q, prob, vol, url],
             );
         }
     }

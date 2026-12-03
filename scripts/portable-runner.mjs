@@ -59,6 +59,32 @@ db.exec(`
     section_title,
     content
   );
+  CREATE TABLE IF NOT EXISTS quarterly_financials (
+    symbol TEXT NOT NULL,
+    quarter TEXT NOT NULL,
+    revenue_m REAL NOT NULL,
+    net_income_m REAL NOT NULL,
+    fcf_m REAL NOT NULL,
+    PRIMARY KEY (symbol, quarter)
+  );
+  CREATE TABLE IF NOT EXISTS calendar_events (
+    id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    event_date TEXT NOT NULL,
+    market_cap_b REAL NOT NULL,
+    eps_estimate REAL,
+    dividend_amount REAL,
+    metadata_json TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS polymarket_odds (
+    symbol TEXT PRIMARY KEY,
+    question TEXT NOT NULL,
+    yes_prob_pct REAL NOT NULL,
+    volume_usd REAL NOT NULL,
+    market_url TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
 `);
 
 const DEFAULT_WATCHLIST = [
@@ -79,6 +105,76 @@ if ((db.prepare("SELECT COUNT(*) as cnt FROM watchlist").get()?.cnt ?? 0) === 0)
   DEFAULT_WATCHLIST.forEach(([sym, label, cat], i) => {
     ins.run(sym, label, cat, `2026-12-01T00:00:0${i}Z`);
   });
+}
+
+if ((db.prepare("SELECT COUNT(*) as cnt FROM quarterly_financials").get()?.cnt ?? 0) === 0) {
+  const insQ = db.prepare(
+    "INSERT OR IGNORE INTO quarterly_financials (symbol, quarter, revenue_m, net_income_m, fcf_m) VALUES (?, ?, ?, ?, ?)"
+  );
+  [
+    ["NASDAQ:RIVN", "Q2 '25", 1158, -1457, -1040],
+    ["NASDAQ:RIVN", "Q3 '25", 1210, -1100, -820],
+    ["NASDAQ:RIVN", "Q4 '25", 1420, -743, -510],
+    ["NASDAQ:RIVN", "Q1 '26", 1590, -490, -280],
+    ["NASDAQ:RIVN", "Q2 '26", 1780, -210, -65],
+    ["NASDAQ:RIVN", "Q3 '26", 2040, 142, 118],
+    ["NYSE:SNAP", "Q2 '25", 1237, -249, -73],
+    ["NYSE:SNAP", "Q3 '25", 1373, -153, 42],
+    ["NYSE:SNAP", "Q4 '25", 1557, -82, 110],
+    ["NYSE:SNAP", "Q1 '26", 1412, -64, 88],
+    ["NYSE:SNAP", "Q2 '26", 1528, -28, 124],
+    ["NYSE:SNAP", "Q3 '26", 1685, 96, 198],
+    ["NYSE:U", "Q2 '25", 449, -126, 18],
+    ["NYSE:U", "Q3 '25", 462, -98, 32],
+    ["NYSE:U", "Q4 '25", 495, -74, 54],
+    ["NYSE:U", "Q1 '26", 518, -48, 62],
+    ["NYSE:U", "Q2 '26", 542, -19, 78],
+    ["NYSE:U", "Q3 '26", 584, 44, 105],
+    ["NASDAQ:ROKU", "Q2 '25", 968, -34, 58],
+    ["NASDAQ:ROKU", "Q3 '25", 1062, -19, 74],
+    ["NASDAQ:ROKU", "Q4 '25", 1215, -28, 96],
+    ["NASDAQ:ROKU", "Q1 '26", 1094, -14, 82],
+    ["NASDAQ:ROKU", "Q2 '26", 1188, -6, 112],
+    ["NASDAQ:ROKU", "Q3 '26", 1296, 68, 148],
+    ["NYSE:SE", "Q2 '25", 3808, -92, 180],
+    ["NYSE:SE", "Q3 '25", 4120, -64, 240],
+    ["NYSE:SE", "Q4 '25", 4490, -41, 310],
+    ["NYSE:SE", "Q1 '26", 4680, -29, 360],
+    ["NYSE:SE", "Q2 '26", 4950, -11, 415],
+    ["NYSE:SE", "Q3 '26", 5340, 286, 540],
+  ].forEach((r) => insQ.run(...r));
+}
+
+if ((db.prepare("SELECT COUNT(*) as cnt FROM calendar_events").get()?.cnt ?? 0) === 0) {
+  const insC = db.prepare(
+    "INSERT OR IGNORE INTO calendar_events (id, symbol, event_type, event_date, market_cap_b, eps_estimate, dividend_amount, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, '{}')"
+  );
+  [
+    ["earn-nvda-20261210", "NASDAQ:NVDA", "earnings", "2026-12-10", 3778, 1.04, 0],
+    ["earn-aapl-20261214", "NASDAQ:AAPL", "earnings", "2026-12-14", 3747, 2.38, 0],
+    ["earn-msft-20261216", "NASDAQ:MSFT", "earnings", "2026-12-16", 3441, 3.46, 0],
+    ["earn-googl-20261217", "NASDAQ:GOOGL", "earnings", "2026-12-17", 2310, 2.28, 0],
+    ["earn-amzn-20261218", "NASDAQ:AMZN", "earnings", "2026-12-18", 2295, 1.84, 0],
+    ["earn-meta-20261221", "NASDAQ:META", "earnings", "2026-12-21", 1580, 6.62, 0],
+    ["earn-jpm-20261222", "NYSE:JPM", "earnings", "2026-12-22", 674, 4.58, 0],
+    ["earn-amd-20261223", "NASDAQ:AMD", "earnings", "2026-12-23", 231, 1.48, 0],
+    ["div-aapl-20261211", "NASDAQ:AAPL", "dividend", "2026-12-11", 3747, 0, 0.26],
+    ["div-jpm-20261215", "NYSE:JPM", "dividend", "2026-12-15", 674, 0, 1.3],
+  ].forEach((r) => insC.run(...r));
+}
+
+if ((db.prepare("SELECT COUNT(*) as cnt FROM polymarket_odds").get()?.cnt ?? 0) === 0) {
+  const insP = db.prepare(
+    "INSERT OR IGNORE INTO polymarket_odds (symbol, question, yes_prob_pct, volume_usd, market_url, updated_at) VALUES (?, ?, ?, ?, ?, '2026-12-03T00:00:00Z')"
+  );
+  [
+    ["NASDAQ:AAPL", "Will Apple (AAPL) beat Q4 2026 consensus EPS?", 74, 1840000, "https://polymarket.com/markets?_q=AAPL"],
+    ["NASDAQ:NVDA", "Will NVIDIA (NVDA) beat Q4 2026 EPS & guide above consensus?", 81, 4290000, "https://polymarket.com/markets?_q=NVDA"],
+    ["NASDAQ:MSFT", "Will Microsoft (MSFT) beat Q4 2026 EPS estimate?", 77, 1460000, "https://polymarket.com/markets?_q=MSFT"],
+    ["NASDAQ:GOOGL", "Will Alphabet (GOOGL) beat Q4 2026 EPS estimate?", 72, 1120000, "https://polymarket.com/markets?_q=GOOGL"],
+    ["NASDAQ:AMZN", "Will Amazon (AMZN) beat Q4 2026 EPS estimate?", 79, 1590000, "https://polymarket.com/markets?_q=AMZN"],
+    ["NASDAQ:AMD", "Will AMD beat Q4 2026 EPS & data-center revenue target?", 66, 940000, "https://polymarket.com/markets?_q=AMD"],
+  ].forEach((r) => insP.run(...r));
 }
 
 const MIME = {
