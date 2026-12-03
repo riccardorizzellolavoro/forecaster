@@ -1,10 +1,10 @@
 /**
- * Portable Local SQLite Persistence Layer.
+ * Portable Local SQLite + FTS5 Persistence Layer.
  *
  * Resolution priority:
- *  1. Tauri v2 Desktop Runtime (`@tauri-apps/plugin-sql` -> `sqlite:<exe_dir>/data/forecaster.db`)
- *  2. Portable Node v24 SQLite Runner (`/__sqlite/*` -> `./data/forecaster.db` via `node:sqlite`)
- *  3. Browser `localStorage` fallback (guarantees zero failures in pure static preview)
+ *  1. Tauri v2 Native Rust SQLite (`rusqlite` bundled w/ FTS5 -> `<exe_dir>/data/forecaster.db`)
+ *  2. Portable Node v24 SQLite Runner (`/__sqlite/*` -> `./data/forecaster.db`)
+ *  3. Browser `localStorage` fallback
  */
 
 import { DEFAULT_GRID_SYMBOLS, DEFAULT_WATCHLIST_SYMBOLS } from "./markets";
@@ -38,6 +38,25 @@ export interface ValuationOverride {
   terminalGrowthPct?: number;
 }
 
+export interface StoredFilingParagraph {
+  id: string;
+  symbol: string;
+  docLabel: string;
+  paragraphNum: number;
+  citationTag: string;
+  speaker: string;
+  sectionTitle: string;
+  content: string;
+}
+
+export interface PortablePathsInfo {
+  kind: "tauri-sqlite" | "portable-sqlite" | "browser-local";
+  label: string;
+  dbPath: string;
+  filingsDir: string;
+  webview2Dir: string;
+}
+
 export const DEFAULT_SETTINGS: AppSettings = {
   activeSymbol: "NASDAQ:AAPL",
   layoutMode: 1,
@@ -50,156 +69,104 @@ export const DEFAULT_SETTINGS: AppSettings = {
   apiKey: "",
 };
 
-export type StorageBackendKind = "tauri-sqlite" | "portable-sqlite" | "browser-local";
+const LS_PREFIX = "forecaster_portable_v4_";
 
-interface TauriSqlDb {
-  execute(query: string, bindValues?: unknown[]): Promise<unknown>;
-  select<T>(query: string, bindValues?: unknown[]): Promise<T>;
-}
-
-const LS_PREFIX = "forecaster_portable_v3_";
+type InvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
 class PortableSqliteStore {
-  private backendKind: StorageBackendKind = "browser-local";
-  private tauriDb: TauriSqlDb | null = null;
+  private kind: "tauri-sqlite" | "portable-sqlite" | "browser-local" = "browser-local";
+  private invokeFn: InvokeFn | null = null;
   private initialized = false;
   private initPromise: Promise<void> | null = null;
-  private dbPathDisplay = "./data/forecaster.db";
+  private paths: PortablePathsInfo = {
+    kind: "browser-local",
+    label: "Local Storage (Preview)",
+    dbPath: "./data/forecaster.db",
+    filingsDir: "./data/filings",
+    webview2Dir: "./data/webview2",
+  };
 
-  async init(): Promise<StorageBackendKind> {
-    if (this.initialized) return this.backendKind;
+  async init(): Promise<void> {
+    if (this.initialized) return;
     if (!this.initPromise) {
-      this.initPromise = this._detectAndInit();
+      this.initPromise = this._detect();
     }
     await this.initPromise;
-    return this.backendKind;
   }
 
-  getStorageInfo(): { kind: StorageBackendKind; label: string; path: string } {
-    if (this.backendKind === "tauri-sqlite") {
-      return {
-        kind: "tauri-sqlite",
-        label: "Tauri SQLite (Portable)",
-        path: this.dbPathDisplay,
-      };
-    }
-    if (this.backendKind === "portable-sqlite") {
-      return {
-        kind: "portable-sqlite",
-        label: "Local SQLite (Portable)",
-        path: this.dbPathDisplay,
-      };
-    }
-    return {
-      kind: "browser-local",
-      label: "Local Storage (Static Preview)",
-      path: "browser://localStorage",
-    };
+  getStorageInfo(): PortablePathsInfo {
+    return this.paths;
   }
 
-  private async _detectAndInit(): Promise<void> {
+  private async _detect(): Promise<void> {
     if (typeof window === "undefined") {
       this.initialized = true;
       return;
     }
 
-    // 1. Try Tauri v2 native SQLite plugin
     const isTauri =
       typeof (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ !== "undefined";
     if (isTauri) {
       try {
-        const [{ invoke }, sqlMod] = await Promise.all([
-          import("@tauri-apps/api/core"),
-          import("@tauri-apps/plugin-sql"),
-        ]);
-        const dbUrl = await invoke<string>("get_portable_db_url");
-        const Database = sqlMod.default;
-        const db = (await Database.load(dbUrl)) as unknown as TauriSqlDb;
-        await this._ensureTauriSchema(db);
-        this.tauriDb = db;
-        this.dbPathDisplay = dbUrl.replace(/^sqlite:/, "");
-        this.backendKind = "tauri-sqlite";
+        const core = await import("@tauri-apps/api/core");
+        this.invokeFn = core.invoke as InvokeFn;
+        const info = await this.invokeFn<{
+          dbPath: string;
+          filingsDir: string;
+          webview2Dir: string;
+        }>("db_init_info");
+        this.kind = "tauri-sqlite";
+        this.paths = {
+          kind: "tauri-sqlite",
+          label: "Embedded Portable SQLite + FTS5 (Tauri)",
+          dbPath: info.dbPath,
+          filingsDir: info.filingsDir,
+          webview2Dir: info.webview2Dir,
+        };
         this.initialized = true;
         return;
       } catch {
-        // Fall through to portable bridge or localStorage
+        // fall through
       }
     }
 
-    // 2. Try Portable Node v24 SQLite bridge (`/__sqlite/health`)
     try {
       const res = await fetch("/__sqlite/health", { cache: "no-store" });
       if (res.ok) {
-        const meta = (await res.json()) as { ok?: boolean; dbPath?: string };
+        const meta = (await res.json()) as {
+          ok?: boolean;
+          dbPath?: string;
+          filingsDir?: string;
+        };
         if (meta?.ok) {
-          this.backendKind = "portable-sqlite";
-          this.dbPathDisplay = meta.dbPath || "./data/forecaster.db";
+          this.kind = "portable-sqlite";
+          this.paths = {
+            kind: "portable-sqlite",
+            label: "Embedded Portable SQLite + FTS5",
+            dbPath: meta.dbPath || "./data/forecaster.db",
+            filingsDir: meta.filingsDir || "./data/filings",
+            webview2Dir: "./data/webview2",
+          };
           this.initialized = true;
           return;
         }
       }
     } catch {
-      // Fall back to localStorage
+      // fall through
     }
 
-    // 3. Browser localStorage fallback
-    this.backendKind = "browser-local";
+    this.kind = "browser-local";
     this.initialized = true;
-  }
-
-  private async _ensureTauriSchema(db: TauriSqlDb): Promise<void> {
-    await db.execute(`
-      CREATE TABLE IF NOT EXISTS watchlist (
-        symbol TEXT PRIMARY KEY,
-        label TEXT NOT NULL,
-        category TEXT NOT NULL DEFAULT 'stocks',
-        added_at TEXT NOT NULL
-      )
-    `);
-    await db.execute(`
-      CREATE TABLE IF NOT EXISTS notes (
-        symbol TEXT PRIMARY KEY,
-        content TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      )
-    `);
-    await db.execute(`
-      CREATE TABLE IF NOT EXISTS kv_store (
-        key TEXT PRIMARY KEY,
-        value_json TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      )
-    `);
-    const existing = await db.select<Array<{ cnt: number }>>(
-      "SELECT COUNT(*) as cnt FROM watchlist"
-    );
-    if ((existing[0]?.cnt ?? 0) === 0) {
-      const now = new Date().toISOString();
-      for (const sym of DEFAULT_WATCHLIST_SYMBOLS) {
-        await db.execute(
-          "INSERT OR IGNORE INTO watchlist (symbol, label, category, added_at) VALUES (?, ?, ?, ?)",
-          [sym, sym.split(":")[1] || sym, "stocks", now]
-        );
-      }
-    }
   }
 
   // ---- Watchlist ----
 
   async getWatchlist(): Promise<WatchlistEntry[]> {
     await this.init();
-    if (this.backendKind === "tauri-sqlite" && this.tauriDb) {
-      const rows = await this.tauriDb.select<
-        Array<{ symbol: string; label: string; category: string; added_at: string }>
-      >("SELECT symbol, label, category, added_at FROM watchlist ORDER BY added_at ASC");
-      return rows.map((r) => ({
-        symbol: r.symbol,
-        label: r.label,
-        category: r.category,
-        addedAt: r.added_at,
-      }));
+    if (this.kind === "tauri-sqlite" && this.invokeFn) {
+      return this.invokeFn<WatchlistEntry[]>("db_get_watchlist");
     }
-    if (this.backendKind === "portable-sqlite") {
+    if (this.kind === "portable-sqlite") {
       const res = await fetch("/__sqlite/watchlist", { cache: "no-store" });
       if (res.ok) return (await res.json()) as WatchlistEntry[];
     }
@@ -221,79 +188,59 @@ class PortableSqliteStore {
   ): Promise<WatchlistEntry[]> {
     await this.init();
     const upper = symbol.trim().toUpperCase();
-    const list = await this.getWatchlist();
-    const exists = list.some((item) => item.symbol === upper);
-    const now = new Date().toISOString();
+    const cleanLabel = label || upper.split(":")[1] || upper;
 
-    if (this.backendKind === "tauri-sqlite" && this.tauriDb) {
-      if (exists) {
-        await this.tauriDb.execute("DELETE FROM watchlist WHERE symbol = ?", [upper]);
-      } else {
-        await this.tauriDb.execute(
-          "INSERT OR REPLACE INTO watchlist (symbol, label, category, added_at) VALUES (?, ?, ?, ?)",
-          [upper, label || upper.split(":")[1] || upper, category, now]
-        );
-      }
-      return this.getWatchlist();
+    if (this.kind === "tauri-sqlite" && this.invokeFn) {
+      return this.invokeFn<WatchlistEntry[]>("db_toggle_watchlist", {
+        symbol: upper,
+        label: cleanLabel,
+        category,
+      });
     }
-
-    if (this.backendKind === "portable-sqlite") {
+    if (this.kind === "portable-sqlite") {
       const res = await fetch("/__sqlite/watchlist/toggle", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          symbol: upper,
-          label: label || upper.split(":")[1] || upper,
-          category,
-        }),
+        body: JSON.stringify({ symbol: upper, label: cleanLabel, category }),
       });
       if (res.ok) return (await res.json()) as WatchlistEntry[];
     }
 
+    const list = await this.getWatchlist();
+    const exists = list.some((i) => i.symbol === upper);
     const next = exists
       ? list.filter((i) => i.symbol !== upper)
-      : [...list, { symbol: upper, label: label || upper.split(":")[1] || upper, category, addedAt: now }];
+      : [...list, { symbol: upper, label: cleanLabel, category, addedAt: new Date().toISOString() }];
     this._lsSet("watchlist", next);
     return next;
   }
 
-  // ---- Per-Symbol Local Research Notes ----
+  // ---- Notes ----
 
   async getNote(symbol: string): Promise<string> {
     await this.init();
     const upper = symbol.trim().toUpperCase();
-    if (this.backendKind === "tauri-sqlite" && this.tauriDb) {
-      const rows = await this.tauriDb.select<Array<{ content: string }>>(
-        "SELECT content FROM notes WHERE symbol = ?",
-        [upper]
-      );
-      return rows[0]?.content ?? "";
+    if (this.kind === "tauri-sqlite" && this.invokeFn) {
+      return this.invokeFn<string>("db_get_note", { symbol: upper });
     }
-    if (this.backendKind === "portable-sqlite") {
-      const res = await fetch(`/__sqlite/notes?symbol=${encodeURIComponent(upper)}`, {
-        cache: "no-store",
-      });
+    if (this.kind === "portable-sqlite") {
+      const res = await fetch(`/__sqlite/notes?symbol=${encodeURIComponent(upper)}`, { cache: "no-store" });
       if (res.ok) {
         const d = (await res.json()) as { content?: string };
         return d.content ?? "";
       }
     }
-    const map = this._lsGet<Record<string, string>>("notes", {});
-    return map[upper] ?? "";
+    return this._lsGet<Record<string, string>>("notes", {})[upper] ?? "";
   }
 
   async saveNote(symbol: string, content: string): Promise<void> {
     await this.init();
     const upper = symbol.trim().toUpperCase();
-    const now = new Date().toISOString();
-    if (this.backendKind === "tauri-sqlite" && this.tauriDb) {
-      await this.tauriDb.execute(
-        "INSERT OR REPLACE INTO notes (symbol, content, updated_at) VALUES (?, ?, ?)",
-        [upper, content, now]
-      );
+    if (this.kind === "tauri-sqlite" && this.invokeFn) {
+      await this.invokeFn("db_save_note", { symbol: upper, content });
       return;
     }
-    if (this.backendKind === "portable-sqlite") {
+    if (this.kind === "portable-sqlite") {
       await fetch("/__sqlite/notes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -306,28 +253,23 @@ class PortableSqliteStore {
     this._lsSet("notes", map);
   }
 
-  // ---- Generic KV (Settings, Valuation Overrides, COT Cache) ----
+  // ---- Key-Value (Settings, Valuation Overrides, COT Cache) ----
 
   async getKv<T>(key: string, fallback: T): Promise<T> {
     await this.init();
-    if (this.backendKind === "tauri-sqlite" && this.tauriDb) {
-      const rows = await this.tauriDb.select<Array<{ value_json: string }>>(
-        "SELECT value_json FROM kv_store WHERE key = ?",
-        [key]
-      );
-      if (rows[0]?.value_json) {
+    if (this.kind === "tauri-sqlite" && this.invokeFn) {
+      const raw = await this.invokeFn<string | null>("db_get_kv", { key });
+      if (raw) {
         try {
-          return JSON.parse(rows[0].value_json) as T;
+          return JSON.parse(raw) as T;
         } catch {
           return fallback;
         }
       }
       return fallback;
     }
-    if (this.backendKind === "portable-sqlite") {
-      const res = await fetch(`/__sqlite/kv?key=${encodeURIComponent(key)}`, {
-        cache: "no-store",
-      });
+    if (this.kind === "portable-sqlite") {
+      const res = await fetch(`/__sqlite/kv?key=${encodeURIComponent(key)}`, { cache: "no-store" });
       if (res.ok) {
         const d = (await res.json()) as { found?: boolean; value?: T };
         if (d.found && d.value !== undefined) return d.value;
@@ -339,15 +281,11 @@ class PortableSqliteStore {
 
   async setKv<T>(key: string, value: T): Promise<void> {
     await this.init();
-    const now = new Date().toISOString();
-    if (this.backendKind === "tauri-sqlite" && this.tauriDb) {
-      await this.tauriDb.execute(
-        "INSERT OR REPLACE INTO kv_store (key, value_json, updated_at) VALUES (?, ?, ?)",
-        [key, JSON.stringify(value), now]
-      );
+    if (this.kind === "tauri-sqlite" && this.invokeFn) {
+      await this.invokeFn("db_set_kv", { key, valueJson: JSON.stringify(value) });
       return;
     }
-    if (this.backendKind === "portable-sqlite") {
+    if (this.kind === "portable-sqlite") {
       await fetch("/__sqlite/kv", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -385,12 +323,110 @@ class PortableSqliteStore {
     await this.setKv(`val_override_${symbol.toUpperCase()}`, override);
   }
 
+  // ---- Local Filings & FTS5 Indexing (User Drag-and-Drop PDF/TXT + Seeded Transcripts) ----
+
+  async getUserFilings(symbol: string): Promise<StoredFilingParagraph[]> {
+    await this.init();
+    const upper = symbol.trim().toUpperCase();
+    if (this.kind === "tauri-sqlite" && this.invokeFn) {
+      return this.invokeFn<StoredFilingParagraph[]>("db_get_filings", { symbol: upper });
+    }
+    if (this.kind === "portable-sqlite") {
+      const res = await fetch(`/__sqlite/filings?symbol=${encodeURIComponent(upper)}`, {
+        cache: "no-store",
+      });
+      if (res.ok) return (await res.json()) as StoredFilingParagraph[];
+    }
+    return this._lsGet<StoredFilingParagraph[]>(`filings_${upper}`, []);
+  }
+
+  async importFilingDocument(
+    symbol: string,
+    fileName: string,
+    rawText: string
+  ): Promise<StoredFilingParagraph[]> {
+    await this.init();
+    const upper = symbol.trim().toUpperCase();
+    const cleanLabel = fileName.replace(/\.(txt|md|pdf)$/i, "").slice(0, 32);
+
+    // Split imported text into clean citation-numbered paragraphs
+    const chunks = rawText
+      .replace(/\r\n/g, "\n")
+      .split(/\n{2,}/)
+      .map((s) => s.replace(/\s+/g, " ").trim())
+      .filter((s) => s.length >= 24)
+      .slice(0, 40);
+
+    const paragraphs: StoredFilingParagraph[] = (chunks.length > 0 ? chunks : [rawText.trim().slice(0, 1200)]).map(
+      (content, idx) => ({
+        id: `${upper}_${cleanLabel.replace(/[^a-z0-9]/gi, "_")}_p${idx + 1}`,
+        symbol: upper,
+        docLabel: cleanLabel,
+        paragraphNum: idx + 1,
+        citationTag: `[${cleanLabel}, ¶${idx + 1}]`,
+        speaker: "Imported Filing",
+        sectionTitle: `${cleanLabel} · Passage ${idx + 1}`,
+        content,
+      })
+    );
+
+    if (this.kind === "tauri-sqlite" && this.invokeFn) {
+      await this.invokeFn("db_import_filing", {
+        symbol: upper,
+        fileName,
+        rawText,
+        paragraphs,
+      });
+      return this.getUserFilings(upper);
+    }
+
+    if (this.kind === "portable-sqlite") {
+      const res = await fetch("/__sqlite/filings/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol: upper, fileName, rawText, paragraphs }),
+      });
+      if (res.ok) return (await res.json()) as StoredFilingParagraph[];
+    }
+
+    const existing = await this.getUserFilings(upper);
+    const merged = [...paragraphs, ...existing.filter((e) => e.docLabel !== cleanLabel)];
+    this._lsSet(`filings_${upper}`, merged);
+    return merged;
+  }
+
+  async searchFilingsFts(symbol: string, query: string): Promise<StoredFilingParagraph[] | null> {
+    await this.init();
+    const upper = symbol.trim().toUpperCase();
+    if (this.kind === "tauri-sqlite" && this.invokeFn) {
+      try {
+        return await this.invokeFn<StoredFilingParagraph[]>("db_search_filings_fts", {
+          symbol: upper,
+          query,
+        });
+      } catch {
+        return null;
+      }
+    }
+    if (this.kind === "portable-sqlite") {
+      try {
+        const res = await fetch(
+          `/__sqlite/filings/search?symbol=${encodeURIComponent(upper)}&q=${encodeURIComponent(query)}`,
+          { cache: "no-store" }
+        );
+        if (res.ok) return (await res.json()) as StoredFilingParagraph[];
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
   private _lsGet<T>(key: string, fallback: T): T {
     if (typeof window === "undefined") return fallback;
     try {
       const raw = window.localStorage.getItem(LS_PREFIX + key);
-      if (!raw) return fallback;
-      return JSON.parse(raw) as T;
+      return raw ? (JSON.parse(raw) as T) : fallback;
     } catch {
       return fallback;
     }
@@ -401,7 +437,7 @@ class PortableSqliteStore {
     try {
       window.localStorage.setItem(LS_PREFIX + key, JSON.stringify(value));
     } catch {
-      // ignore storage quota errors
+      // ignore
     }
   }
 }

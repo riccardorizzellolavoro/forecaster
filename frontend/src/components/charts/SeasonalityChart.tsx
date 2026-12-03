@@ -9,7 +9,7 @@ interface SeasonalityChartProps {
   curves: SeasonalPoint[];
   startDoy: number;
   endDoy: number;
-  visibleHorizons: { y10: boolean; y20: boolean; y30: boolean };
+  visibleHorizons: { y10: boolean; y20: boolean; y30: boolean; currentYear?: boolean };
   onRangeSelect: (startDoy: number, endDoy: number) => void;
 }
 
@@ -144,6 +144,18 @@ export function SeasonalityChart({
               },
             }
           : {}),
+      });
+    }
+
+    if (visibleHorizons.currentYear !== false) {
+      series.push({
+        name: "2026 Current Year",
+        type: "line",
+        data: curves.map((c) => c.current_year),
+        smooth: 0.15,
+        showSymbol: false,
+        lineStyle: { color: "#F8FAFC", width: 2 },
+        itemStyle: { color: "#F8FAFC" },
       });
     }
 

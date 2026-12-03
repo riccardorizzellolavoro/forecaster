@@ -20,6 +20,7 @@ export interface SeasonalPoint {
   curve_10y: number;
   curve_20y: number;
   curve_30y: number;
+  current_year: number | null;
 }
 
 export interface SeasonalYearBreakdown {
@@ -250,6 +251,25 @@ export function computeLocalSeasonality(
   const c20 = computeDetrendedCurve(byYear, years, 20);
   const c30 = computeDetrendedCurve(byYear, years, 30);
 
+  // Build Current Year (latest year) normalized YTD trajectory (%) for live overlay comparison
+  const latestYear = years[years.length - 1];
+  const latestPts = byYear.get(latestYear) ?? [];
+  const currentYearMap = new Map<number, number>();
+  if (latestPts.length > 0) {
+    const startPx = latestPts[0].close;
+    let maxDoy = 0;
+    const rawByDoy = new Map<number, number>();
+    for (const pt of latestPts) {
+      rawByDoy.set(pt.doy, Number((((pt.close / startPx) - 1) * 100).toFixed(2)));
+      if (pt.doy > maxDoy) maxDoy = pt.doy;
+    }
+    let lastVal = 0;
+    for (let d = 1; d <= maxDoy; d++) {
+      if (rawByDoy.has(d)) lastVal = rawByDoy.get(d)!;
+      currentYearMap.set(d, lastVal);
+    }
+  }
+
   const curves: SeasonalPoint[] = [];
   for (let d = 1; d <= 365; d++) {
     const info = doyToLabel(d);
@@ -261,6 +281,7 @@ export function computeLocalSeasonality(
       curve_10y: c10[d - 1],
       curve_20y: c20[d - 1],
       curve_30y: c30[d - 1],
+      current_year: currentYearMap.has(d) ? currentYearMap.get(d)! : null,
     });
   }
 

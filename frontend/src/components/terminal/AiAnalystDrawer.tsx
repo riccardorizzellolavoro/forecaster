@@ -1,14 +1,24 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { FileText, Send, Settings, ShieldAlert, ShieldCheck, Sparkles, X } from "lucide-react";
+import {
+  FileText,
+  Send,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+  X,
+} from "lucide-react";
 import {
   askLocalOrByokAnalyst,
-  getIndexedFilingsForSymbol,
+  extractTextFromDroppedFile,
+  getAllFilingsForSymbol,
   type AnalystResponse,
   type LocalFilingParagraph,
 } from "@/lib/ai/analyst";
-import type { AppSettings } from "@/lib/db";
+import { localDb, type AppSettings } from "@/lib/db";
 
 interface AiAnalystDrawerProps {
   symbol: string;
@@ -19,9 +29,9 @@ interface AiAnalystDrawerProps {
 }
 
 const PROMPT_CHIPS = [
-  { label: "Red flags", query: "Scan latest earnings call for red flags" },
-  { label: "Tone shift", query: "Compare Q3 vs Q4 management tone" },
-  { label: "Guidance changes", query: "Summarize guidance & capex changes" },
+  "Scan earnings call for red flags",
+  "Compare Q3 vs Q4 management tone",
+  "Summarize guidance & capex shifts",
 ];
 
 interface HistoryItem {
@@ -42,13 +52,22 @@ export function AiAnalystDrawer({
   const [asking, setAsking] = useState(false);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+
   const paragraphRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadFilings = useCallback(() => {
+    getAllFilingsForSymbol(symbol).then(setFilings).catch(() => {});
+  }, [symbol]);
 
   useEffect(() => {
-    setFilings(getIndexedFilingsForSymbol(symbol));
+    loadFilings();
     setHistory([]);
     setHighlightedId(null);
-  }, [symbol]);
+    setImportNotice(null);
+  }, [loadFilings]);
 
   useEffect(() => {
     if (!open) return;
@@ -92,6 +111,19 @@ export function AiAnalystDrawer({
     }, 50);
   };
 
+  const handleFiles = async (fileList: FileList | null) => {
+    const file = fileList?.[0];
+    if (!file) return;
+    try {
+      const text = await extractTextFromDroppedFile(file);
+      await localDb.importFilingDocument(symbol, file.name, text);
+      await loadFilings();
+      setImportNotice(`Indexed "${file.name}" into local SQLite FTS5.`);
+    } catch {
+      setImportNotice("Could not read dropped file.");
+    }
+  };
+
   if (!open) return null;
 
   const providerLabel =
@@ -99,7 +131,7 @@ export function AiAnalystDrawer({
       ? `Ollama · ${settings.ollamaModel}`
       : settings.aiProvider === "openai"
       ? `BYOK · ${settings.openaiModel}`
-      : "Offline Citation-Locked RAG";
+      : "Local SQLite FTS5 RAG";
 
   return (
     <div
@@ -109,10 +141,22 @@ export function AiAnalystDrawer({
       <aside
         role="dialog"
         aria-modal="true"
-        aria-label="AI Financial Analyst"
+        aria-label="Citation-Locked AI Analyst"
         data-testid="ai-analyst-drawer"
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:w-[400px] h-full bg-[#12161F] border-l border-white/[0.08] flex flex-col shadow-2xl"
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragActive(true);
+        }}
+        onDragLeave={() => setDragActive(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragActive(false);
+          handleFiles(e.dataTransfer.files);
+        }}
+        className={`w-full sm:w-[420px] h-full bg-[#12161F] border-l flex flex-col shadow-2xl transition-colors ${
+          dragActive ? "border-[#3B82F6]" : "border-white/[0.08]"
+        }`}
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-2">
@@ -131,8 +175,23 @@ export function AiAnalystDrawer({
           <div className="flex items-center gap-1">
             <button
               type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Import PDF or TXT filing"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer"
+            >
+              <Upload className="w-4 h-4" />
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".txt,.md,.pdf"
+              onChange={(e) => handleFiles(e.target.files)}
+              className="hidden"
+            />
+            <button
+              type="button"
               onClick={onOpenSettings}
-              title="Configure Ollama / BYOK API Key"
+              title="AI Settings (Ollama / BYOK)"
               className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer"
             >
               <Settings className="w-4 h-4" />
@@ -148,57 +207,62 @@ export function AiAnalystDrawer({
           </div>
         </div>
 
-        {/* Prompt Chips */}
-        <div className="px-5 py-3 border-b border-white/[0.08] flex flex-wrap gap-2">
+        {/* One-Click Prompt Chips */}
+        <div className="px-5 py-3 border-b border-white/[0.08] flex flex-wrap gap-1.5">
           {PROMPT_CHIPS.map((chip) => (
             <button
-              key={chip.label}
+              key={chip}
               type="button"
               disabled={asking}
-              onClick={() => handleAsk(chip.query)}
-              data-testid={`rag-chip-${chip.label.toLowerCase().replace(/\s+/g, "-")}`}
-              className="rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-slate-200 transition cursor-pointer"
+              onClick={() => handleAsk(chip)}
+              data-testid={`rag-chip-${chip.slice(0, 12).toLowerCase().replace(/\s+/g, "-")}`}
+              className="rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] px-3 py-1 text-[11px] font-medium text-slate-200 transition cursor-pointer"
             >
-              {chip.label}
+              {chip}
             </button>
           ))}
         </div>
 
+        {importNotice && (
+          <div className="px-5 py-2 bg-[#10B981]/10 border-b border-[#10B981]/20 text-xs text-[#10B981]">
+            {importNotice}
+          </div>
+        )}
+
         {/* Chat History */}
-        <div className="flex-1 overflow-y-auto terminal-scroll px-5 py-4 space-y-5">
+        <div className="flex-1 overflow-y-auto terminal-scroll px-5 py-4 space-y-4">
           {history.length === 0 ? (
-            <div className="py-5 space-y-2">
+            <div className="py-4 space-y-2.5">
               <p className="text-sm font-medium text-slate-200">
-                100% Local &amp; BYOK Research Assistant
+                Strictly Grounded Local Filing Analyst
               </p>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Runs offline with strict citations out of the box, or connect local Ollama
-                (`localhost:11434`) or your own API key in Settings.
+                Every claim includes a clickable citation like{" "}
+                <code className="font-mono-num text-[#3B82F6]">[Transcript Q3 &apos;26, ¶14]</code>.
+                Drag and drop any PDF or TXT filing directly into this drawer to index it locally in
+                SQLite FTS5.
               </p>
             </div>
           ) : (
             history.map((item) => (
               <div key={item.id} className="space-y-3">
                 <div className="flex justify-end">
-                  <div className="rounded-xl bg-[#3B82F6]/15 px-3.5 py-2 text-xs text-slate-100 max-w-[88%]">
+                  <div className="rounded-xl bg-[#3B82F6]/15 px-3.5 py-2 text-xs text-slate-100 max-w-[90%]">
                     {item.question}
                   </div>
                 </div>
-                <div data-testid="rag-answer-card" className="space-y-3">
+                <div data-testid="rag-answer-card" className="space-y-2.5">
                   <div className="text-[10px] text-slate-500">{item.response.providerUsed}</div>
                   {item.response.notDisclosed ? (
                     <div
                       data-testid="rag-not-disclosed"
-                      className="flex items-start gap-2.5 text-xs text-slate-300 border-l-2 border-[#F43F5E] pl-3 py-1"
+                      className="flex items-start gap-2 text-xs text-slate-300 border-l-2 border-[#F43F5E] pl-3 py-1"
                     >
                       <ShieldAlert className="w-4 h-4 text-[#F43F5E] shrink-0 mt-0.5" />
                       <div>
                         <div className="font-semibold text-white">
                           Not disclosed in indexed filings.
                         </div>
-                        <p className="text-slate-400 mt-0.5">
-                          No verified match found in {symbol}&apos;s local index.
-                        </p>
                       </div>
                     </div>
                   ) : (
@@ -208,21 +272,19 @@ export function AiAnalystDrawer({
                         className="text-xs text-slate-300 leading-relaxed border-l-2 border-white/15 pl-3 space-y-1.5"
                       >
                         <p>{claim.text}</p>
-                        {claim.citations.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {claim.citations.map((tag) => (
-                              <button
-                                key={tag}
-                                type="button"
-                                onClick={() => handleCitationClick(tag)}
-                                data-testid="rag-citation-pill"
-                                className="inline-flex items-center rounded bg-[#3B82F6]/15 hover:bg-[#3B82F6] px-2 py-0.5 font-mono-num text-[11px] font-medium text-[#3B82F6] hover:text-white transition cursor-pointer"
-                              >
-                                {tag}
-                              </button>
-                            ))}
-                          </div>
-                        )}
+                        <div className="flex flex-wrap gap-1.5">
+                          {claim.citations.map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => handleCitationClick(tag)}
+                              data-testid="rag-citation-pill"
+                              className="inline-flex items-center rounded bg-[#3B82F6]/15 hover:bg-[#3B82F6] px-2 py-0.5 font-mono-num text-[11px] font-medium text-[#3B82F6] hover:text-white transition cursor-pointer"
+                            >
+                              {tag}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     ))
                   )}
@@ -232,14 +294,14 @@ export function AiAnalystDrawer({
           )}
         </div>
 
-        {/* Highlighted Source Excerpts */}
-        <div className="h-[200px] shrink-0 border-t border-white/[0.08] bg-[#0B0E14] flex flex-col">
+        {/* Highlighted Local Filings Viewer */}
+        <div className="h-[210px] shrink-0 border-t border-white/[0.08] bg-[#0B0E14] flex flex-col">
           <div className="px-5 py-2 border-b border-white/[0.06] flex items-center justify-between text-[11px] text-slate-400">
             <span className="flex items-center gap-1.5">
               <FileText className="w-3.5 h-3.5 text-slate-500" />
-              Indexed Excerpts ({filings.length})
+              SQLite Filings ({filings.length} ¶ · Drop PDF/TXT)
             </span>
-            {highlightedId && <span className="text-[#10B981]">Highlighted</span>}
+            {highlightedId && <span className="text-[#10B981]">Citation Highlighted</span>}
           </div>
           <div
             data-testid="rag-source-viewer"
@@ -285,14 +347,14 @@ export function AiAnalystDrawer({
             type="text"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder={`Ask about ${symbol}...`}
+            placeholder={`Ask ${symbol} filings (strict citations)...`}
             data-testid="rag-question-input"
             className="flex-1 rounded-lg bg-[#0B0E14] border border-white/[0.08] px-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#3B82F6]"
           />
           <button
             type="submit"
             disabled={asking || !question.trim()}
-            aria-label="Send question"
+            aria-label="Submit question"
             data-testid="rag-submit-btn"
             className="p-2 rounded-lg bg-[#3B82F6] hover:bg-[#2563EB] disabled:opacity-40 text-white transition cursor-pointer"
           >

@@ -1,15 +1,15 @@
 {
   "name": "forecaster-terminal-portable",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "private": true,
-  "description": "Forecaster Terminal — Portable Zero-Auth Multi-Asset Research App with TradingView & Local SQLite",
+  "description": "Forecaster Terminal — Standalone Portable Windows .exe (Tauri v2 + SQLite FTS5 + TradingView + 6 Quant Engines)",
   "scripts": {
     "dev": "npm --prefix frontend run dev",
     "build:web": "npm --prefix frontend run build",
-    "build:portable": "node scripts/build-portable.mjs",
-    "start:portable": "node dist-portable/forecaster-portable.mjs",
+    "build:portable-exe": "node scripts/build-portable-exe.mjs",
+    "build:portable": "node scripts/build-portable-exe.mjs",
+    "start:portable": "node scripts/portable-runner.mjs",
     "test:quant": "node --test scripts/test-quant.mjs",
-    "tauri:dev": "npx --prefix frontend tauri dev",
-    "tauri:build": "npx --prefix frontend tauri build --no-bundle"
+    "tauri:dev": "npx --prefix frontend tauri dev"
   }
 }

@@ -1,7 +1,7 @@
 /**
- * Forecaster Terminal — Zero-Dependency Portable Runner (Node 24+ built-in `node:sqlite`).
- * Serves the static Next.js export (`./app`) and persists watchlists, notes, layout preferences,
- * valuation overrides, and cached COT datasets in `./data/forecaster.db` relative to this file.
+ * Local Dev / Browser Preview Portable Runner (Node 24+ `node:sqlite` + FTS5).
+ * Mirrors the exact SQLite schema & FTS5 search of `src-tauri/src/lib.rs` so browser QA
+ * tests the exact static export (`frontend/out`) against `./dist-portable/data/forecaster.db`.
  */
 
 import http from "node:http";
@@ -12,17 +12,21 @@ import { DatabaseSync } from "node:sqlite";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const ROOT = path.resolve(__dirname, "..");
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || "127.0.0.1";
-const APP_DIR = path.join(__dirname, "app");
-const DATA_DIR = path.join(__dirname, "data");
+const APP_DIR = path.join(ROOT, "frontend", "out");
+const DATA_DIR = path.join(ROOT, "dist-portable", "data");
+const FILINGS_DIR = path.join(DATA_DIR, "filings");
 const DB_PATH = path.join(DATA_DIR, "forecaster.db");
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(FILINGS_DIR, { recursive: true });
 
 const db = new DatabaseSync(DB_PATH);
 db.exec(`
+  PRAGMA journal_mode = WAL;
   CREATE TABLE IF NOT EXISTS watchlist (
     symbol TEXT PRIMARY KEY,
     label TEXT NOT NULL,
@@ -39,26 +43,42 @@ db.exec(`
     value_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS filings (
+    id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    doc_label TEXT NOT NULL,
+    paragraph_num INTEGER NOT NULL,
+    citation_tag TEXT NOT NULL,
+    speaker TEXT NOT NULL,
+    section_title TEXT NOT NULL,
+    content TEXT NOT NULL
+  );
+  CREATE VIRTUAL TABLE IF NOT EXISTS filings_fts USING fts5(
+    id UNINDEXED,
+    symbol UNINDEXED,
+    section_title,
+    content
+  );
 `);
 
 const DEFAULT_WATCHLIST = [
   ["NASDAQ:AAPL", "Apple Inc.", "stocks"],
   ["NASDAQ:NVDA", "NVIDIA Corp.", "stocks"],
+  ["NASDAQ:GOOGL", "Alphabet Inc.", "stocks"],
+  ["FOREXCOM:SPXUSD", "S&P 500 Index", "indices"],
   ["TVC:US10Y", "US 10-Year Treasury Yield", "bonds"],
   ["FX:EURUSD", "Euro / US Dollar", "forex"],
   ["BINANCE:BTCUSDT", "Bitcoin / Tether", "crypto"],
   ["COMEX:GC1!", "Gold Futures (COMEX)", "futures"],
 ];
 
-const countRow = db.prepare("SELECT COUNT(*) as cnt FROM watchlist").get();
-if ((countRow?.cnt ?? 0) === 0) {
+if ((db.prepare("SELECT COUNT(*) as cnt FROM watchlist").get()?.cnt ?? 0) === 0) {
   const ins = db.prepare(
     "INSERT OR IGNORE INTO watchlist (symbol, label, category, added_at) VALUES (?, ?, ?, ?)"
   );
-  const now = new Date().toISOString();
-  for (const [sym, label, cat] of DEFAULT_WATCHLIST) {
-    ins.run(sym, label, cat, now);
-  }
+  DEFAULT_WATCHLIST.forEach(([sym, label, cat], i) => {
+    ins.run(sym, label, cat, `2026-12-01T00:00:0${i}Z`);
+  });
 }
 
 const MIME = {
@@ -72,7 +92,6 @@ const MIME = {
   ".jpg": "image/jpeg",
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
-  ".txt": "text/plain; charset=utf-8",
 };
 
 function readBody(req) {
@@ -83,8 +102,8 @@ function readBody(req) {
       try {
         const txt = Buffer.concat(chunks).toString("utf8");
         resolve(txt ? JSON.parse(txt) : {});
-      } catch (err) {
-        reject(err);
+      } catch (e) {
+        reject(e);
       }
     });
     req.on("error", reject);
@@ -104,9 +123,12 @@ const server = http.createServer(async (req, res) => {
     const urlObj = new URL(req.url || "/", `http://${HOST}:${PORT}`);
     const pathname = decodeURIComponent(urlObj.pathname);
 
-    // ---- Embedded SQLite Bridge API ----
     if (pathname === "/__sqlite/health" && req.method === "GET") {
-      return sendJson(res, 200, { ok: true, dbPath: "./data/forecaster.db" });
+      return sendJson(res, 200, {
+        ok: true,
+        dbPath: "./data/forecaster.db",
+        filingsDir: "./data/filings",
+      });
     }
 
     if (pathname === "/__sqlite/watchlist" && req.method === "GET") {
@@ -119,24 +141,19 @@ const server = http.createServer(async (req, res) => {
     if (pathname === "/__sqlite/watchlist/toggle" && req.method === "POST") {
       const body = await readBody(req);
       const symbol = String(body.symbol || "").trim().toUpperCase();
-      if (!symbol) return sendJson(res, 400, { error: "symbol required" });
-      const existing = db.prepare("SELECT symbol FROM watchlist WHERE symbol = ?").get(symbol);
-      if (existing) {
+      const exists = db.prepare("SELECT symbol FROM watchlist WHERE symbol = ?").get(symbol);
+      if (exists) {
         db.prepare("DELETE FROM watchlist WHERE symbol = ?").run(symbol);
       } else {
         db.prepare(
           "INSERT OR REPLACE INTO watchlist (symbol, label, category, added_at) VALUES (?, ?, ?, ?)"
-        ).run(
-          symbol,
-          String(body.label || symbol.split(":")[1] || symbol),
-          String(body.category || "stocks"),
-          new Date().toISOString()
-        );
+        ).run(symbol, String(body.label || symbol), String(body.category || "stocks"), new Date().toISOString());
       }
-      const rows = db
-        .prepare("SELECT symbol, label, category, added_at as addedAt FROM watchlist ORDER BY added_at ASC")
-        .all();
-      return sendJson(res, 200, rows);
+      return sendJson(
+        res,
+        200,
+        db.prepare("SELECT symbol, label, category, added_at as addedAt FROM watchlist ORDER BY added_at ASC").all()
+      );
     }
 
     if (pathname === "/__sqlite/notes" && req.method === "GET") {
@@ -147,11 +164,9 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/__sqlite/notes" && req.method === "POST") {
       const body = await readBody(req);
-      const symbol = String(body.symbol || "").trim().toUpperCase();
-      const content = String(body.content ?? "");
       db.prepare("INSERT OR REPLACE INTO notes (symbol, content, updated_at) VALUES (?, ?, ?)").run(
-        symbol,
-        content,
+        String(body.symbol || "").trim().toUpperCase(),
+        String(body.content ?? ""),
         new Date().toISOString()
       );
       return sendJson(res, 200, { ok: true });
@@ -160,22 +175,76 @@ const server = http.createServer(async (req, res) => {
     if (pathname === "/__sqlite/kv" && req.method === "GET") {
       const key = String(urlObj.searchParams.get("key") || "");
       const row = db.prepare("SELECT value_json FROM kv_store WHERE key = ?").get(key);
-      if (!row) return sendJson(res, 200, { found: false });
-      return sendJson(res, 200, { found: true, value: JSON.parse(row.value_json) });
+      return sendJson(res, 200, row ? { found: true, value: JSON.parse(row.value_json) } : { found: false });
     }
 
     if (pathname === "/__sqlite/kv" && req.method === "POST") {
       const body = await readBody(req);
-      const key = String(body.key || "");
       db.prepare("INSERT OR REPLACE INTO kv_store (key, value_json, updated_at) VALUES (?, ?, ?)").run(
-        key,
+        String(body.key || ""),
         JSON.stringify(body.value ?? null),
         new Date().toISOString()
       );
       return sendJson(res, 200, { ok: true });
     }
 
-    // ---- Static Frontend Serving ----
+    if (pathname === "/__sqlite/filings" && req.method === "GET") {
+      const symbol = String(urlObj.searchParams.get("symbol") || "").trim().toUpperCase();
+      const rows = db
+        .prepare(
+          "SELECT id, symbol, doc_label as docLabel, paragraph_num as paragraphNum, citation_tag as citationTag, speaker, section_title as sectionTitle, content FROM filings WHERE symbol = ? ORDER BY doc_label ASC, paragraph_num ASC"
+        )
+        .all(symbol);
+      return sendJson(res, 200, rows);
+    }
+
+    if (pathname === "/__sqlite/filings/import" && req.method === "POST") {
+      const body = await readBody(req);
+      const symbol = String(body.symbol || "").trim().toUpperCase();
+      const fileName = String(body.fileName || "filing.txt").replace(/[^a-zA-Z0-9._-]/g, "_");
+      fs.writeFileSync(
+        path.join(FILINGS_DIR, `${symbol.replace(/:/g, "_")}_${fileName}`),
+        String(body.rawText || ""),
+        "utf8"
+      );
+      for (const p of body.paragraphs || []) {
+        db.prepare("DELETE FROM filings_fts WHERE id = ?").run(p.id);
+        db.prepare(
+          "INSERT OR REPLACE INTO filings (id, symbol, doc_label, paragraph_num, citation_tag, speaker, section_title, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        ).run(p.id, symbol, p.docLabel, p.paragraphNum, p.citationTag, p.speaker, p.sectionTitle, p.content);
+        db.prepare("INSERT INTO filings_fts (id, symbol, section_title, content) VALUES (?, ?, ?, ?)").run(
+          p.id,
+          symbol,
+          p.sectionTitle,
+          p.content
+        );
+      }
+      const rows = db
+        .prepare(
+          "SELECT id, symbol, doc_label as docLabel, paragraph_num as paragraphNum, citation_tag as citationTag, speaker, section_title as sectionTitle, content FROM filings WHERE symbol = ? ORDER BY doc_label ASC, paragraph_num ASC"
+        )
+        .all(symbol);
+      return sendJson(res, 200, rows);
+    }
+
+    if (pathname === "/__sqlite/filings/search" && req.method === "GET") {
+      const symbol = String(urlObj.searchParams.get("symbol") || "").trim().toUpperCase();
+      const q = String(urlObj.searchParams.get("q") || "");
+      const tokens = q
+        .split(/[^a-zA-Z0-9]+/)
+        .filter((t) => t.length >= 3)
+        .map((t) => `"${t}"`);
+      if (tokens.length === 0) return sendJson(res, 200, []);
+      const rows = db
+        .prepare(
+          `SELECT f.id, f.symbol, f.doc_label as docLabel, f.paragraph_num as paragraphNum, f.citation_tag as citationTag, f.speaker, f.section_title as sectionTitle, f.content
+           FROM filings_fts ft JOIN filings f ON f.id = ft.id
+           WHERE f.symbol = ? AND filings_fts MATCH ? LIMIT 6`
+        )
+        .all(symbol, tokens.join(" OR "));
+      return sendJson(res, 200, rows);
+    }
+
     const safeRel = path.normalize(pathname).replace(/^(\.\.[/\\])+/, "");
     let target = path.join(APP_DIR, safeRel === "/" || safeRel === "\\" ? "index.html" : safeRel);
     if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
@@ -184,7 +253,6 @@ const server = http.createServer(async (req, res) => {
     if (!fs.existsSync(target)) {
       target = path.join(APP_DIR, "index.html");
     }
-
     const ext = path.extname(target).toLowerCase();
     res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
     fs.createReadStream(target).pipe(res);
@@ -194,6 +262,6 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Forecaster Terminal (Portable) ready at http://${HOST}:${PORT}`);
+  console.log(`Forecaster Terminal Preview ready at http://${HOST}:${PORT}`);
   console.log(`SQLite database: ${DB_PATH}`);
 });

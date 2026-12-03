@@ -5,7 +5,6 @@ import {
   Columns2,
   Grid2x2,
   Search,
-  Settings,
   Sparkles,
   Square,
   Star,
@@ -13,15 +12,14 @@ import {
 } from "lucide-react";
 import { AiAnalystDrawer } from "@/components/terminal/AiAnalystDrawer";
 import { CommandPalette } from "@/components/terminal/CommandPalette";
-import { CustomizeModelsDrawer } from "@/components/terminal/CustomizeModelsDrawer";
-import { MarketSidebar } from "@/components/terminal/MarketSidebar";
+import { LeftIconRail, type TopViewId } from "@/components/terminal/LeftIconRail";
 import { NotesDrawer } from "@/components/terminal/NotesDrawer";
-import {
-  MarketPulseTab,
-  SeasonalityCotTab,
-  TechnicalsFundamentalsTab,
-} from "@/components/terminal/SecondaryTabs";
-import { SettingsModal } from "@/components/terminal/SettingsModal";
+import { ScreenerView } from "@/components/terminal/ScreenerView";
+import { SeasonalityTab } from "@/components/terminal/SeasonalityTab";
+import { SettingsView } from "@/components/terminal/SettingsView";
+import { SmartMoneyView } from "@/components/terminal/SmartMoneyView";
+import { ValuationQualityTab } from "@/components/terminal/ValuationQualityTab";
+import { WatchlistView } from "@/components/terminal/WatchlistView";
 import { TradingViewAdvancedChart } from "@/components/tradingview/TradingViewAdvancedChart";
 import {
   DEFAULT_SETTINGS,
@@ -32,30 +30,33 @@ import {
   type WatchlistEntry,
 } from "@/lib/db";
 import { resolveInstrument } from "@/lib/markets";
+import { getLocalCotSeries } from "@/lib/quant/cot";
+import { computeLocalSeasonality } from "@/lib/quant/seasonality";
+import { getTradesForSymbol } from "@/lib/quant/smartMoney";
 import { computeLocalValuation } from "@/lib/quant/valuation";
+import { formatSignedPct } from "@/lib/utils";
 
-type WorkspaceTab = "chart" | "technicals" | "seasonality" | "pulse";
+type WorkspaceTab = "chart" | "valuation" | "seasonality" | "smart-money";
 
-export default function PortableTerminalPage() {
+export default function ForecasterPortableApp() {
   const [hydrated, setHydrated] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("chart");
+  const [activeView, setActiveView] = useState<TopViewId>("workspace");
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("chart");
+
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>([]);
   const [focusedSlot, setFocusedSlot] = useState<number>(0);
 
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const [hasNote, setHasNote] = useState(false);
-  const [modelsDrawerOpen, setModelsDrawerOpen] = useState(false);
 
   const [valOverride, setValOverride] = useState<ValuationOverride>({
     enabledModels: ["dcf", "eva", "peter_lynch"],
   });
 
-  // Load persisted SQLite state immediately on startup (zero auth / zero login screens)
+  // Load persisted SQLite state immediately on boot
   useEffect(() => {
     let cancelled = false;
     Promise.all([localDb.getSettings(), localDb.getWatchlist()])
@@ -76,7 +77,6 @@ export default function PortableTerminalPage() {
   const activeSymbol = settings.activeSymbol;
   const activeInstrument = useMemo(() => resolveInstrument(activeSymbol), [activeSymbol]);
 
-  // Load per-symbol note badge & valuation overrides from SQLite whenever active symbol changes
   useEffect(() => {
     if (!hydrated) return;
     let cancelled = false;
@@ -86,16 +86,14 @@ export default function PortableTerminalPage() {
     ]).then(([noteText, savedOverride]) => {
       if (cancelled) return;
       setHasNote(noteText.trim().length > 0);
-      setValOverride(
-        savedOverride ?? { enabledModels: ["dcf", "eva", "peter_lynch"] }
-      );
+      setValOverride(savedOverride ?? { enabledModels: ["dcf", "eva", "peter_lynch"] });
     });
     return () => {
       cancelled = true;
     };
   }, [activeSymbol, hydrated]);
 
-  // Keyboard shortcuts: Cmd+K (Symbol Palette), Cmd+J (AI Analyst Drawer)
+  // Global keyboard shortcuts: Cmd+K (Symbol Palette), Cmd+J (AI Analyst Drawer)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -111,7 +109,7 @@ export default function PortableTerminalPage() {
   }, []);
 
   const handleSelectSymbol = useCallback(
-    async (rawSymbol: string) => {
+    async (rawSymbol: string, targetTab?: WorkspaceTab) => {
       const resolved = resolveInstrument(rawSymbol);
       const nextGrid = [...settings.gridSymbols];
       const slot = settings.layoutMode === 1 ? 0 : Math.min(focusedSlot, settings.layoutMode - 1);
@@ -121,6 +119,8 @@ export default function PortableTerminalPage() {
         gridSymbols: nextGrid,
       });
       setSettings(next);
+      setActiveView("workspace");
+      if (targetTab) setWorkspaceTab(targetTab);
     },
     [settings.gridSymbols, settings.layoutMode, focusedSlot]
   );
@@ -153,10 +153,39 @@ export default function PortableTerminalPage() {
     await localDb.saveValuationOverride(activeSymbol, clean);
   }, [activeSymbol]);
 
+  // Live At-a-Glance quant summaries for active symbol
   const valuation = useMemo(
     () => computeLocalValuation(activeSymbol, valOverride),
     [activeSymbol, valOverride]
   );
+
+  const seasonal30d = useMemo(
+    () => computeLocalSeasonality(activeSymbol, 337, 2, 20).selected_window,
+    [activeSymbol]
+  );
+
+  const smartMoneyPill = useMemo(() => {
+    const trades = getTradesForSymbol(activeSymbol);
+    const buys = trades.filter((t) => t.transactionType === "BUY");
+    const sells = trades.filter((t) => t.transactionType === "SELL");
+    const cot = getLocalCotSeries(activeInstrument.cotCode || "ES1!");
+    if (buys.some((t) => t.isCluster)) {
+      return { label: "Bullish Insider Cluster", tone: "emerald" as const };
+    }
+    if (buys.length > sells.length) {
+      return { label: "Net Insider Buying", tone: "emerald" as const };
+    }
+    if (sells.length > buys.length) {
+      return { label: "Heavy Insider Selling", tone: "rose" as const };
+    }
+    if (cot.signal === "Bullish Extreme") {
+      return { label: "COT Bullish Extreme", tone: "emerald" as const };
+    }
+    if (cot.signal === "Bearish Extreme") {
+      return { label: "COT Speculator Crowding", tone: "rose" as const };
+    }
+    return { label: "Neutral COT", tone: "neutral" as const };
+  }, [activeSymbol, activeInstrument.cotCode]);
 
   const isStarred = watchlist.some((w) => w.symbol === activeSymbol);
 
@@ -173,49 +202,42 @@ export default function PortableTerminalPage() {
     ];
   }, [settings.layoutMode, settings.gridSymbols, activeSymbol]);
 
-  const tabs: Array<{ id: WorkspaceTab; label: string; shortLabel: string }> = [
+  const workspaceTabs: Array<{ id: WorkspaceTab; label: string; shortLabel: string }> = [
     { id: "chart", label: "Chart", shortLabel: "Chart" },
-    { id: "technicals", label: "Technicals & Fundamentals", shortLabel: "Technicals" },
-    { id: "seasonality", label: "Seasonality & COT", shortLabel: "Seasonality" },
-    { id: "pulse", label: "Market Pulse", shortLabel: "Pulse" },
+    { id: "valuation", label: "Valuation & Quality", shortLabel: "Valuation" },
+    { id: "seasonality", label: "Seasonality", shortLabel: "Seasonality" },
+    { id: "smart-money", label: "Smart Money", shortLabel: "Smart Money" },
   ];
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-[#0B0E14] text-slate-100 flex">
-      {/* Collapsible 6-Category Market Sidebar */}
-      <MarketSidebar
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
-        activeSymbol={activeSymbol}
-        watchlist={watchlist}
-        onSelectSymbol={handleSelectSymbol}
-        onToggleStar={handleToggleStar}
-      />
+    <div className="h-screen w-screen overflow-hidden bg-[#0B0E14] text-slate-100">
+      {/* Slim 64px Collapsible Left Icon Rail (5 Core Views) */}
+      <LeftIconRail activeView={activeView} onSelectView={setActiveView} />
 
-      {/* Main Column */}
-      <div className="flex-1 flex flex-col min-w-0 h-screen">
-        {/* Compact Calm Top Bar */}
+      {/* Main Content Area Offset by 64px Icon Rail */}
+      <div className="pl-16 h-screen flex flex-col min-w-0">
+        {/* Compact Top Bar */}
         <header className="h-14 shrink-0 bg-[#0B0E14] border-b border-white/[0.08] px-4 flex items-center justify-between gap-2 overflow-hidden">
-          {/* Left: Cmd+K Search + Active Symbol + Star + Notes */}
+          {/* Left: Cmd+K Search + Active Symbol Badge */}
           <div className="flex items-center gap-2 min-w-0 shrink">
             <button
               type="button"
               onClick={() => setCmdkOpen(true)}
               data-testid="cmdk-trigger"
-              className="flex items-center justify-between gap-2 w-[140px] xl:w-[190px] rounded-lg bg-[#12161F] hover:bg-[#171C28] border border-white/[0.08] px-2.5 py-1.5 text-xs text-slate-400 transition cursor-pointer shrink-0"
+              className="flex items-center justify-between gap-2 w-[150px] xl:w-[210px] rounded-lg bg-[#12161F] hover:bg-[#171C28] border border-white/[0.08] px-3 py-1.5 text-xs text-slate-400 transition cursor-pointer shrink-0"
             >
               <span className="flex items-center gap-1.5 truncate">
                 <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                <span className="truncate">Search...</span>
+                <span className="truncate">Search symbol...</span>
               </span>
               <kbd className="font-mono-num text-[10px] text-slate-500">⌘K</kbd>
             </button>
 
             <div
               data-testid="active-symbol-badge"
-              className="hidden sm:flex items-center gap-1 rounded-lg bg-[#12161F] border border-white/[0.08] px-2.5 py-1 text-xs min-w-0"
+              className="hidden sm:flex items-center gap-1.5 rounded-lg bg-[#12161F] border border-white/[0.08] px-2.5 py-1 text-xs min-w-0"
             >
-              <span className="font-mono-num font-semibold text-white truncate max-w-[110px] xl:max-w-[150px]">
+              <span className="font-mono-num font-semibold text-white truncate max-w-[120px] xl:max-w-[160px]">
                 {activeInstrument.symbol}
               </span>
               <button
@@ -227,7 +249,7 @@ export default function PortableTerminalPage() {
                     activeInstrument.category
                   )
                 }
-                aria-label={isStarred ? "Remove from watchlist" : "Star to watchlist"}
+                aria-label={isStarred ? "Unstar symbol" : "Star symbol"}
                 data-testid="active-symbol-star-btn"
                 className={`p-0.5 rounded transition cursor-pointer shrink-0 ${
                   isStarred ? "text-[#3B82F6]" : "text-slate-500 hover:text-white"
@@ -240,7 +262,7 @@ export default function PortableTerminalPage() {
                 onClick={() => setNotesOpen(true)}
                 title="Local research notes"
                 data-testid="open-notes-btn"
-                className={`p-0.5 rounded transition cursor-pointer relative shrink-0 ${
+                className={`p-0.5 rounded transition cursor-pointer shrink-0 ${
                   hasNote ? "text-[#10B981]" : "text-slate-500 hover:text-white"
                 }`}
               >
@@ -249,38 +271,40 @@ export default function PortableTerminalPage() {
             </div>
           </div>
 
-          {/* Center: Top Segmented Control */}
-          <div
-            role="tablist"
-            aria-label="Workspace views"
-            className="inline-flex items-center rounded-lg bg-[#12161F] border border-white/[0.08] p-0.5 shrink-0"
-          >
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                role="tab"
-                aria-selected={activeTab === tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                data-testid={`tab-${tab.id}`}
-                className={`px-2.5 xl:px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer ${
-                  activeTab === tab.id
-                    ? "bg-white/10 text-white"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                <span className="hidden 2xl:inline">{tab.label}</span>
-                <span className="2xl:hidden">{tab.shortLabel}</span>
-              </button>
-            ))}
-          </div>
+          {/* Center: Workspace Segmented Control (when in Workspace view) */}
+          {activeView === "workspace" && (
+            <div
+              role="tablist"
+              aria-label="Asset analytical tabs"
+              className="inline-flex items-center rounded-lg bg-[#12161F] border border-white/[0.08] p-0.5 shrink-0"
+            >
+              {workspaceTabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  role="tab"
+                  aria-selected={workspaceTab === tab.id}
+                  type="button"
+                  onClick={() => setWorkspaceTab(tab.id)}
+                  data-testid={`tab-${tab.id}`}
+                  className={`px-2.5 xl:px-3.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer ${
+                    workspaceTab === tab.id
+                      ? "bg-white/10 text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <span className="hidden xl:inline">{tab.label}</span>
+                  <span className="xl:hidden">{tab.shortLabel}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
-          {/* Right: Multi-Chart Grid Toggle (1 / 2 / 4) + Ask AI Analyst + Settings */}
+          {/* Right: 1/2/4 Grid Switcher + Ask AI Analyst */}
           <div className="flex items-center gap-2 shrink-0">
-            {activeTab === "chart" && (
+            {activeView === "workspace" && workspaceTab === "chart" && (
               <div
                 aria-label="Multi-chart layout toggle"
-                className="hidden sm:inline-flex items-center rounded-lg bg-[#12161F] border border-white/[0.08] p-0.5"
+                className="hidden md:inline-flex items-center rounded-lg bg-[#12161F] border border-white/[0.08] p-0.5"
               >
                 {(
                   [
@@ -316,101 +340,225 @@ export default function PortableTerminalPage() {
               className="inline-flex items-center gap-1.5 rounded-full bg-[#3B82F6] hover:bg-[#2563EB] px-3.5 py-1.5 text-xs font-medium text-white transition cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Ask AI Analyst</span>
-              <span className="xl:hidden">AI</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              aria-label="Local settings"
-              data-testid="open-settings-btn"
-              className="p-2 rounded-lg bg-[#12161F] hover:bg-white/[0.08] border border-white/[0.08] text-slate-400 hover:text-white transition cursor-pointer"
-            >
-              <Settings className="w-4 h-4" />
+              <span className="hidden lg:inline">Ask AI Analyst</span>
+              <span className="lg:hidden">AI</span>
+              <kbd className="hidden xl:inline font-mono-num text-[10px] text-blue-100/80 ml-0.5">
+                ⌘J
+              </kbd>
             </button>
           </div>
         </header>
 
-        {/* Main Workspace Canvas */}
-        {activeTab === "chart" ? (
-          <main
-            data-testid="chart-workspace"
-            className="flex-1 min-h-0 p-2 bg-[#0B0E14]"
-          >
-            {settings.layoutMode === 1 ? (
-              <div className="w-full h-full rounded-xl overflow-hidden border border-white/[0.08]">
-                <TradingViewAdvancedChart symbol={visibleSlots[0]} />
-              </div>
-            ) : (
-              <div
-                className={`w-full h-full grid gap-2 ${
-                  settings.layoutMode === 2
-                    ? "grid-cols-1 lg:grid-cols-2"
-                    : "grid-cols-1 md:grid-cols-2 grid-rows-2"
-                }`}
+        {/* ================= VIEW 1: WORKSPACE ================= */}
+        {activeView === "workspace" && (
+          <div className="flex-1 flex flex-col min-h-0">
+            {/* Compact Top "At-a-Glance" Strip (3 Clickable Summary Pills) */}
+            <div
+              data-testid="at-a-glance-strip"
+              className="shrink-0 px-4 py-2 bg-[#0B0E14] border-b border-white/[0.06] flex flex-wrap items-center gap-2.5 text-xs"
+            >
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab("valuation")}
+                data-testid="pill-fair-value"
+                className="inline-flex items-center gap-2 rounded-full bg-[#12161F] hover:bg-[#171C28] border border-white/[0.08] px-3 py-1 transition cursor-pointer"
               >
-                {visibleSlots.map((slotSymbol, idx) => {
-                  const isFocused = focusedSlot === idx;
-                  return (
-                    <div
-                      key={`${idx}-${slotSymbol}`}
-                      onClick={() => {
-                        setFocusedSlot(idx);
-                        if (slotSymbol !== activeSymbol) {
-                          localDb
-                            .saveSettings({ activeSymbol: slotSymbol })
-                            .then(setSettings);
-                        }
-                      }}
-                      data-testid={`chart-slot-${idx}`}
-                      className={`rounded-xl overflow-hidden flex flex-col border transition ${
-                        isFocused ? "border-[#3B82F6]/60" : "border-white/[0.08]"
+                <span className="text-slate-400">Fair Value</span>
+                {valuation.isEquity && valuation.compositeFairValue !== null ? (
+                  <>
+                    <span
+                      data-testid="pill-fair-value-amount"
+                      className="font-mono-num font-semibold text-white"
+                    >
+                      ${valuation.compositeFairValue.toFixed(2)}
+                    </span>
+                    <span
+                      className={`font-mono-num font-medium ${
+                        (valuation.mispricingPct ?? 0) >= 0 ? "text-[#10B981]" : "text-[#F43F5E]"
                       }`}
                     >
-                      <div className="h-8 px-3 bg-[#12161F] border-b border-white/[0.08] flex items-center justify-between text-xs cursor-pointer">
-                        <span className="font-mono-num font-semibold text-white">
-                          {slotSymbol}
-                        </span>
-                        <span className="text-[10px] text-slate-400">
-                          {isFocused ? "Active Slot" : `Pane ${idx + 1}`}
-                        </span>
-                      </div>
-                      <div className="flex-1 min-h-0">
-                        <TradingViewAdvancedChart symbol={slotSymbol} compact />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                      {formatSignedPct(valuation.mispricingPct, 1)}
+                    </span>
+                  </>
+                ) : (
+                  <span className="font-medium text-slate-300 capitalize">
+                    {activeInstrument.category}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab("seasonality")}
+                data-testid="pill-seasonality"
+                className="inline-flex items-center gap-2 rounded-full bg-[#12161F] hover:bg-[#171C28] border border-white/[0.08] px-3 py-1 transition cursor-pointer"
+              >
+                <span className="text-slate-400">30D Seasonality</span>
+                <span
+                  className={`font-mono-num font-semibold ${
+                    seasonal30d.win_rate_pct >= 65 ? "text-[#10B981]" : "text-white"
+                  }`}
+                >
+                  {seasonal30d.win_rate_pct.toFixed(0)}% Win
+                </span>
+                <span className="font-mono-num text-slate-400">
+                  ({formatSignedPct(seasonal30d.avg_return_pct)})
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab("smart-money")}
+                data-testid="pill-smart-money"
+                className="inline-flex items-center gap-2 rounded-full bg-[#12161F] hover:bg-[#171C28] border border-white/[0.08] px-3 py-1 transition cursor-pointer"
+              >
+                <span className="text-slate-400">Smart Money</span>
+                <span
+                  className={`font-medium ${
+                    smartMoneyPill.tone === "emerald"
+                      ? "text-[#10B981]"
+                      : smartMoneyPill.tone === "rose"
+                      ? "text-[#F43F5E]"
+                      : "text-slate-200"
+                  }`}
+                >
+                  {smartMoneyPill.label}
+                </span>
+              </button>
+            </div>
+
+            {/* Active Workspace Tab */}
+            {workspaceTab === "chart" ? (
+              <main data-testid="chart-workspace" className="flex-1 min-h-0 p-2 bg-[#0B0E14]">
+                {settings.layoutMode === 1 ? (
+                  <div className="w-full h-full rounded-xl overflow-hidden border border-white/[0.08]">
+                    <TradingViewAdvancedChart symbol={visibleSlots[0]} />
+                  </div>
+                ) : (
+                  <div
+                    className={`w-full h-full grid gap-2 ${
+                      settings.layoutMode === 2
+                        ? "grid-cols-1 lg:grid-cols-2"
+                        : "grid-cols-1 md:grid-cols-2 grid-rows-2"
+                    }`}
+                  >
+                    {visibleSlots.map((slotSymbol, idx) => {
+                      const isFocused = focusedSlot === idx;
+                      return (
+                        <div
+                          key={`${idx}-${slotSymbol}`}
+                          onClick={() => {
+                            setFocusedSlot(idx);
+                            if (slotSymbol !== activeSymbol) {
+                              localDb
+                                .saveSettings({ activeSymbol: slotSymbol })
+                                .then(setSettings);
+                            }
+                          }}
+                          data-testid={`chart-slot-${idx}`}
+                          className={`rounded-xl overflow-hidden flex flex-col border transition ${
+                            isFocused ? "border-[#3B82F6]/60" : "border-white/[0.08]"
+                          }`}
+                        >
+                          <div className="h-8 px-3 bg-[#12161F] border-b border-white/[0.08] flex items-center justify-between text-xs cursor-pointer">
+                            <span className="font-mono-num font-semibold text-white">
+                              {slotSymbol}
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {isFocused ? "Active" : `Pane ${idx + 1}`}
+                            </span>
+                          </div>
+                          <div className="flex-1 min-h-0">
+                            <TradingViewAdvancedChart symbol={slotSymbol} compact />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </main>
+            ) : (
+              <main className="flex-1 overflow-y-auto terminal-scroll p-6">
+                <div className="max-w-[1320px] mx-auto">
+                  {workspaceTab === "valuation" && (
+                    <ValuationQualityTab
+                      instrument={activeInstrument}
+                      valuation={valuation}
+                      override={valOverride}
+                      onUpdateOverride={handleUpdateValuationOverride}
+                      onResetOverride={handleResetValuationOverride}
+                    />
+                  )}
+                  {workspaceTab === "seasonality" && (
+                    <SeasonalityTab instrument={activeInstrument} />
+                  )}
+                  {workspaceTab === "smart-money" && (
+                    <SmartMoneyView
+                      activeInstrument={activeInstrument}
+                      onJumpToSymbol={(sym) => handleSelectSymbol(sym, "chart")}
+                    />
+                  )}
+                </div>
+              </main>
             )}
-          </main>
-        ) : (
+          </div>
+        )}
+
+        {/* ================= VIEW 2: SCREENER ================= */}
+        {activeView === "screener" && (
           <main className="flex-1 overflow-y-auto terminal-scroll p-6">
-            <div className="max-w-[1360px] mx-auto">
-              {activeTab === "technicals" && (
-                <TechnicalsFundamentalsTab
-                  instrument={activeInstrument}
-                  valuation={valuation}
-                  onOpenFairValueDrawer={() => setModelsDrawerOpen(true)}
-                />
-              )}
-              {activeTab === "seasonality" && (
-                <SeasonalityCotTab instrument={activeInstrument} />
-              )}
-              {activeTab === "pulse" && <MarketPulseTab />}
+            <div className="max-w-[1320px] mx-auto">
+              <ScreenerView onSelectSymbol={(sym, tab) => handleSelectSymbol(sym, tab)} />
+            </div>
+          </main>
+        )}
+
+        {/* ================= VIEW 3: WATCHLIST ================= */}
+        {activeView === "watchlist" && (
+          <main className="flex-1 overflow-y-auto terminal-scroll p-6">
+            <div className="max-w-[1320px] mx-auto">
+              <WatchlistView
+                watchlist={watchlist}
+                onToggleStar={handleToggleStar}
+                onJumpToSymbol={(sym, tab) => handleSelectSymbol(sym, tab)}
+              />
+            </div>
+          </main>
+        )}
+
+        {/* ================= VIEW 4: GLOBAL SMART MONEY ================= */}
+        {activeView === "smart-money" && (
+          <main className="flex-1 overflow-y-auto terminal-scroll p-6">
+            <div className="max-w-[1320px] mx-auto space-y-6">
+              <div>
+                <h1 className="text-2xl font-semibold tracking-tight text-white">Smart Money</h1>
+                <p className="mt-1 text-sm text-slate-400">
+                  CFTC Commitment of Traders positioning, SEC Form 4 cluster buys, and US Congress
+                  disclosures.
+                </p>
+              </div>
+              <SmartMoneyView onJumpToSymbol={(sym) => handleSelectSymbol(sym, "chart")} />
+            </div>
+          </main>
+        )}
+
+        {/* ================= VIEW 5: SETTINGS ================= */}
+        {activeView === "settings" && (
+          <main className="flex-1 overflow-y-auto terminal-scroll p-6">
+            <div className="max-w-[1320px] mx-auto">
+              <SettingsView settings={settings} onSave={setSettings} />
             </div>
           </main>
         )}
       </div>
 
-      {/* Modals & Collapsible Slide-Over Drawers */}
+      {/* Global Overlays */}
       <CommandPalette
         open={cmdkOpen}
         activeSymbol={activeSymbol}
         watchlist={watchlist}
         onClose={() => setCmdkOpen(false)}
-        onSelectSymbol={handleSelectSymbol}
+        onSelectSymbol={(sym) => handleSelectSymbol(sym)}
         onToggleStar={handleToggleStar}
       />
 
@@ -420,18 +568,9 @@ export default function PortableTerminalPage() {
         settings={settings}
         onOpenSettings={() => {
           setAiOpen(false);
-          setSettingsOpen(true);
+          setActiveView("settings");
         }}
         onClose={() => setAiOpen(false)}
-      />
-
-      <CustomizeModelsDrawer
-        open={modelsDrawerOpen}
-        valuation={valuation}
-        override={valOverride}
-        onUpdateOverride={handleUpdateValuationOverride}
-        onResetOverrides={handleResetValuationOverride}
-        onClose={() => setModelsDrawerOpen(false)}
       />
 
       <NotesDrawer
@@ -439,13 +578,6 @@ export default function PortableTerminalPage() {
         open={notesOpen}
         onClose={() => setNotesOpen(false)}
         onNoteUpdated={setHasNote}
-      />
-
-      <SettingsModal
-        open={settingsOpen}
-        settings={settings}
-        onSave={setSettings}
-        onClose={() => setSettingsOpen(false)}
       />
     </div>
   );
